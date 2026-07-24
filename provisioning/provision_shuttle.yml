@@ -14,6 +14,10 @@
 
   vars:
     stage_dir: /var/lib/fpga-lab-provisioning
+    # On the CONTROLLER (the portal), not the shuttle - where the
+    # per-shuttle Flask secret key gets cached so re-running this
+    # playbook doesn't rotate it. Not committed (see provisioning/.gitignore).
+    local_secrets_dir: "{{ playbook_dir }}/.secrets"
 
   pre_tasks:
     - name: The agent token must be supplied at run time, never from a file
@@ -22,6 +26,27 @@
         fail_msg: >-
           Pass the shuttle's token with -e agent_token=... The portal
           rotates a fresh one and passes it here; it is never committed.
+
+    - name: A weblab password must be supplied - the lab app's HTTP auth
+      # wsgi_app_patched.py (Flask app entrypoint) is .gitignore'd in the
+      # hardware repo because it holds this - same "no sane default"
+      # reasoning as the agent token and the Quartus installer path.
+      ansible.builtin.assert:
+        that: [ "weblab_password is defined", "weblab_password | length > 0" ]
+        fail_msg: >-
+          Pass -e weblab_password=... - this is the HTTP credential
+          nginx/the portal use to reach this shuttle's lab container
+          (WEBLAB_USERNAME/WEBLAB_PASSWORD in wsgi_app_patched.py). It has
+          to match whatever the portal side is configured to send.
+
+    - name: Local secrets cache directory exists (on this controller)
+      ansible.builtin.file:
+        path: "{{ local_secrets_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+      run_once: true
 
     - name: This host must be a Proxmox VE node
       ansible.builtin.command: pveversion
@@ -33,6 +58,22 @@
         compose_services: >-
           {{ (shuttle_boards | map('extract', board_service_map) | list)
              + ['fpga-labfiles'] }}
+
+    - name: Work out each container's network config (static IP or DHCP)
+      # lab_ip/agent_ip empty (the default) -> ip=dhcp, unchanged from
+      # before. Set them (extra-vars or host_vars) for a network without
+      # DHCP - confirmed necessary here: a DHCPDISCOVER on this shuttle's
+      # VLAN got no DHCPOFFER at all, every device on it is assigned a
+      # fixed address by hand. dns_nameservers is independent of that -
+      # even a network where DHCP works can hand out resolvers this
+      # container can't actually reach (confirmed separately: public
+      # resolvers were all refused on port 53 here, evidently policy).
+      ansible.builtin.set_fact:
+        lab_net0: >-
+          {{ 'ip=' + lab_ip + '/24,gw=' + network_gateway if lab_ip | length > 0 else 'ip=dhcp' }}
+        agent_net0: >-
+          {{ 'ip=' + agent_ip + '/24,gw=' + network_gateway if agent_ip | length > 0 else 'ip=dhcp' }}
+        nameserver_arg: "{{ ('--nameserver ' + (dns_nameservers | quote)) if dns_nameservers | length > 0 else '' }}"
 
     - name: Intel boards need a licensed Quartus installer (bring-your-own)
       ansible.builtin.assert:
@@ -109,7 +150,8 @@
         --hostname {{ lab_hostname }}
         --cores {{ lab_cores }} --memory {{ lab_memory_mb }}
         --rootfs {{ lxc_rootfs_storage }}:{{ lab_disk_gb }}
-        --net0 name=eth0,bridge={{ lxc_bridge }},ip=dhcp
+        --net0 name=eth0,bridge={{ lxc_bridge }},{{ lab_net0 }}
+        {{ nameserver_arg }}
         --features nesting=1 --unprivileged 0 --onboot 1 --start 0
       when: "'does not exist' in lab_status.stderr or lab_status.rc != 0"
 
@@ -144,16 +186,34 @@
         dest: "{{ stage_dir }}/lab.env"
         mode: "0600"
 
+    - name: Render wsgi_app_patched.py (Flask secret + weblab HTTP auth)
+      # .gitignore'd in the hardware repo (holds a secret) so it never
+      # arrives from the git clone - configure-lab.sh installs it into
+      # /opt/fpga-lab/ before docker compose ever starts. Rendering it
+      # first, THEN pushing an actual file, matters here: Docker silently
+      # auto-creates a missing bind-mount SOURCE as a directory the first
+      # time a container using it starts, and once a container has been
+      # created against a directory there, swapping in the real file
+      # doesn't fix it - `docker compose up --force-recreate` on that one
+      # service is the only way back out. Never letting it be missing at
+      # first start avoids that entirely.
+      ansible.builtin.template:
+        src: templates/wsgi_app_patched.py.j2
+        dest: "{{ stage_dir }}/wsgi_app_patched.py"
+        mode: "0600"
+      no_log: true
+
     - name: Render the in-container lab configure script
       ansible.builtin.template:
         src: templates/configure-lab.sh.j2
         dest: "{{ stage_dir }}/configure-lab.sh"
         mode: "0700"
 
-    - name: Push .env and configure script into the lab container
+    - name: Push .env, app secrets, and configure script into the lab container
       ansible.builtin.command: "pct push {{ lab_ctid }} {{ stage_dir }}/{{ item.src }} {{ item.dest }}"
       loop:
         - { src: "lab.env", dest: "/root/lab.env" }
+        - { src: "wsgi_app_patched.py", dest: "/root/wsgi_app_patched.py" }
         - { src: "configure-lab.sh", dest: "/root/configure-lab.sh" }
 
     - name: Configure the lab container (docker, clone, build/pull, up)
@@ -181,7 +241,8 @@
         --hostname {{ agent_hostname }}
         --cores {{ agent_cores }} --memory {{ agent_memory_mb }}
         --rootfs {{ lxc_rootfs_storage }}:{{ agent_disk_gb }}
-        --net0 name=eth0,bridge={{ lxc_bridge }},ip=dhcp
+        --net0 name=eth0,bridge={{ lxc_bridge }},{{ agent_net0 }}
+        {{ nameserver_arg }}
         --unprivileged 1 --onboot 1 --start 1
       when: "'does not exist' in agent_status.stderr or agent_status.rc != 0"
 
@@ -213,12 +274,15 @@
       changed_when: true
 
   post_tasks:
-    - name: Remove the rendered token from the shuttle's staging dir
-      # It is now inside the agent container at mode 0600; there is no
-      # reason to leave a second copy lying on the host.
+    - name: Remove rendered secrets from the shuttle's staging dir
+      # Both are now inside their containers at mode 0600; no reason to
+      # leave a second copy lying on the host. The SECRET_KEY's own cache
+      # (local_secrets_dir, on the controller/portal, not the shuttle) is
+      # deliberately left alone - that's what keeps it stable across runs.
       ansible.builtin.file:
-        path: "{{ stage_dir }}/agent.env"
+        path: "{{ stage_dir }}/{{ item }}"
         state: absent
+      loop: [ "agent.env", "wsgi_app_patched.py" ]
 
     - name: Where to confirm it worked
       ansible.builtin.debug:

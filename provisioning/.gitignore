@@ -4,3 +4,8 @@ inventory/hosts.ini
 inventory/host_vars/*.yml
 !inventory/host_vars/*.yml.example
 *.retry
+
+# Per-shuttle Flask secret keys (wsgi_app_patched.py.j2's lookup('password',
+# ...) cache) - generated locally on whichever machine runs this playbook,
+# never meant to leave it.
+.secrets/

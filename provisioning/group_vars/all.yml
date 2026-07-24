@@ -22,6 +22,25 @@ board_service_map:
   cv: "fpga-lab-cv"
   arty: "fpga-lab-arty"
 
+# --- Network -------------------------------------------------------------
+# Left undefined by default: a network with a working DHCP server needs
+# none of this, and the two containers just get `ip=dhcp`. Set
+# lab_ip/agent_ip (+ network_gateway if it isn't .1) as extra-vars, or in
+# a shuttle's host_vars, for a network that has none - confirmed in
+# practice: a DHCPDISCOVER on this lab's VLAN gets no DHCPOFFER at all,
+# every device here (Pi companions included) is assigned a fixed address
+# by hand instead. dns_nameservers is independent of static-vs-DHCP: even
+# a network with working DHCP can hand out resolvers that don't answer
+# for this container's egress path (hit in practice: DHCP gave a real
+# lease, but the box could still only reach two specific internal
+# resolvers - public ones like 8.8.8.8/1.1.1.1/9.9.9.9 were all actively
+# refused on port 53, evidently a deliberate policy rather than a routing
+# accident). Space-separated, passed straight to `pct create --nameserver`.
+network_gateway: "10.30.70.1"
+lab_ip: ""
+agent_ip: ""
+dns_nameservers: ""
+
 # --- LXC base template (fetched from Proxmox's CDN if missing) ----------
 # Distro/major-version only - Proxmox's own template catalog gets patch
 # releases fairly often (12.7-1, 12.12-1, ...) and `pveam download` needs
@@ -56,8 +75,26 @@ image_strategy: "build"
 image_registry: "ghcr.io/canyagiz"
 
 # --- Quartus install location (Intel boards only) ----------------------
+# No quartus_bin_dir default here on purpose - it used to be hardcoded to
+# .../25.1std/qprogrammer/bin, which only matched one specific installer
+# (Quartus Prime Lite 25.1std, the master's). A different edition
+# (confirmed with Quartus Prime Pro 24.2's own qinst installer) lays out
+# entirely differently - .../qprogrammer/quartus/bin, no version
+# directory at all - so configure-lab.sh.j2 finds the real path itself
+# (`find {{ intelfpga_dir }} -iname quartus_pgm`) after installing,
+# instead of a value that only happened to match one installer.
 intelfpga_dir: "/opt/intelFPGA"
-quartus_bin_dir: "/opt/intelFPGA/25.1std/qprogrammer/bin"
+
+# --- Lab container app secrets (Intel AND Arty boards both need this) ---
+# wsgi_app_patched.py is deliberately .gitignored in the hardware repo -
+# it holds a Flask session-signing SECRET_KEY and the WEBLAB_USERNAME/
+# WEBLAB_PASSWORD the lab container's HTTP API expects from nginx/the
+# portal. No sane default here either - weblab_password must come from
+# extra-vars (asserted in pre_tasks), same as agent_token and the Quartus
+# installer path. SECRET_KEY itself is never a variable - it is generated
+# fresh per shuttle at render time (see templates/wsgi_app_patched.py.j2).
+weblab_username: "lde"
+weblab_password: ""
 
 # --- Agent runtime -----------------------------------------------------
 agent_interval_seconds: 30

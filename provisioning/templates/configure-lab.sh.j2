@@ -22,19 +22,91 @@ else
   git -C /opt/fpga-lab pull --ff-only
 fi
 install -m 0600 /root/lab.env /opt/fpga-lab/.env
+
+# wsgi_app_patched.py is .gitignore'd in the hardware repo (holds a
+# secret), so the clone above never brings it - installed as a real file
+# BEFORE any container using it ever starts. Docker auto-creates a
+# missing bind-mount source as a directory the first time it's needed;
+# once that happens, no later fix short of --force-recreate on that
+# service undoes it, so this order (file must exist first) matters.
+install -m 0644 /root/wsgi_app_patched.py /opt/fpga-lab/wsgi_app_patched.py
+
 cd /opt/fpga-lab
 
 {% if needs_quartus | bool %}
 echo "==> Quartus programmer (operator-provided, licensed)"
-if [ ! -x "{{ quartus_bin_dir }}/quartus_pgm" ]; then
+# The installer format/CLI varies by Quartus edition - confirmed two so
+# far: an older self-contained --mode unattended style, and (Quartus
+# Prime Pro's qinst, seen in practice) a Makeself wrapper around a
+# network-downloading `qinst` binary with its own --cli/--components
+# interface, needing X11/Qt runtime libs that a minimal Debian image
+# doesn't have even though qinst runs headless. Handle both: try the older
+# style first since it needs nothing extra, fall back to extract + qinst.
+if [ ! -x "{{ intelfpga_dir }}/qprogrammer/bin/quartus_pgm" ] && \
+   [ -z "$(find {{ intelfpga_dir }} -iname quartus_pgm 2>/dev/null | head -1)" ]; then
   chmod +x /root/quartus-installer
-  # Flags vary by Quartus version; --mode unattended is the common one.
-  # If your installer rejects these, run it once by hand to learn its
-  # unattended flags and set them here.
-  /root/quartus-installer --mode unattended --installdir "{{ intelfpga_dir }}" \
-    --accept_eula 1
+
+  if /root/quartus-installer --mode unattended --installdir "{{ intelfpga_dir }}" --accept_eula 1 2>/root/quartus-attempt1.log; then
+    echo "Quartus: installed via the older --mode unattended installer"
+  else
+    echo "Quartus: not the older installer style (see /root/quartus-attempt1.log) - trying qinst"
+    apt-get install -y --no-install-recommends \
+      libglib2.0-0 libfontconfig1 libx11-6 libxext6 libxrender1 libsm6 \
+      libice6 libxi6 libxrandr2 libxcursor1 libxinerama1 libxcomposite1 \
+      libxdamage1 libxfixes3 libxft2 libgl1 libegl1 libnss3 libdbus-1-3 \
+      libxkbcommon0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+      libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 \
+      libxcb-shape0
+
+    /root/quartus-installer --noexec --target /root/quartus-extracted
+    QINST="$(find /root/quartus-extracted -maxdepth 1 -iname 'qinst*.sh')"
+    "$QINST" --cli --download-dir /root/quartus-dl \
+      --install-dir "{{ intelfpga_dir }}" --accept-eula --auto-install \
+      --components qprogrammer
+  fi
 fi
+
+# Different editions lay qprogrammer out differently under intelfpga_dir
+# (confirmed: Lite puts it under a version directory, e.g. 25.1std/
+# qprogrammer/bin; Pro's qinst does not, e.g. qprogrammer/quartus/bin) -
+# so QUARTUS_BIN_DIR is never assumed, only ever discovered after the
+# fact and written into .env, which lab.env.j2 seeds with a placeholder
+# for exactly this step to replace.
+QUARTUS_PGM="$(find {{ intelfpga_dir }} -iname quartus_pgm | head -1)"
+if [ -z "$QUARTUS_PGM" ]; then
+  echo "Quartus install did not produce a quartus_pgm binary anywhere under {{ intelfpga_dir }} - see the log above." >&2
+  exit 1
+fi
+echo "==> Point .env at wherever Quartus actually installed ($QUARTUS_PGM)"
+sed -i "s#^QUARTUS_BIN_DIR=.*#QUARTUS_BIN_DIR=$(dirname "$QUARTUS_PGM")#" .env
 {% endif %}
+
+echo "==> Redis (labdiscoverylib's session/reservation backend)"
+# Every board image (fpga-lab:latest, and fpga-lab-z7:latest which is
+# built FROM it) uses labdiscoverylib, which needs Redis - not
+# board-specific, not optional. It has to be reachable at the docker
+# bridge's gateway address (the board containers only see 172.18.0.1,
+# not 127.0.0.1) once dockerd creates that bridge, so the override below
+# makes systemd start Redis after Docker rather than racing it on boot.
+if ! command -v redis-server >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends redis-server
+fi
+sed -i 's/^bind .*/bind 127.0.0.1 172.18.0.1 -::1/' /etc/redis/redis.conf
+sed -i 's/^protected-mode .*/protected-mode no/' /etc/redis/redis.conf
+mkdir -p /etc/systemd/system/redis-server.service.d
+cat > /etc/systemd/system/redis-server.service.d/override.conf <<'EOF'
+[Unit]
+# redis.conf binds to the docker bridge gateway (172.18.0.1) so the board
+# containers can reach it, and that address only exists once dockerd has
+# created its bridge - starting redis before docker finishes means it
+# fails to bind, crashes, and can hit systemd's restart-rate-limit before
+# docker is ready, leaving it down until someone notices by hand.
+After=docker.service
+Wants=docker.service
+EOF
+systemctl daemon-reload
+systemctl enable redis-server
+systemctl restart redis-server
 
 {% if image_strategy == 'build' %}
 echo "==> Building images from the hardware repo"
