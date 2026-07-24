@@ -34,8 +34,8 @@ export default function Navbar() {
             <Link to="/dashboard" className="font-medium text-muted-foreground hover:text-foreground">
               Dashboard
             </Link>
-            <Link to="/labs" className="font-medium text-muted-foreground hover:text-foreground">
-              Labs
+            <Link to="/boards" className="font-medium text-muted-foreground hover:text-foreground">
+              Boards
             </Link>
             <Link to="/calendar" className="font-medium text-muted-foreground hover:text-foreground">
               Calendar

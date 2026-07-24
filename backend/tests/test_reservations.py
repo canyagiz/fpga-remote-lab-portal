@@ -11,6 +11,104 @@ def _create_lab(client):
     return lab_id
 
 
+def _create_two_labs(client):
+    register(client, "admin", "admin@example.com")
+    login(client, "admin")
+    make_admin("admin")
+    a = client.post("/api/labs", json={"name": "Board A", "description": "FPGA board A"}).json()["id"]
+    b = client.post("/api/labs", json={"name": "Board B", "description": "FPGA board B"}).json()["id"]
+    return a, b
+
+
+def test_access_type_defaults_to_demo_and_can_be_set_to_lab(client):
+    """The mode a session runs in rides on the reservation and is echoed
+    back: omitting it means the pre-Lab-mode "demo", and sending "lab"
+    sticks."""
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    demo = client.post("/api/reservations/access-now", json={"lab_id": lab_id})
+    assert demo.status_code == 201
+    assert demo.json()["access_type"] == "demo"
+
+    # Finish the demo session, then take the same board in lab mode.
+    client.post(f"/api/reservations/{demo.json()['id']}/complete")
+    lab = client.post("/api/reservations/access-now", json={"lab_id": lab_id, "access_type": "lab"})
+    assert lab.status_code == 201
+    assert lab.json()["access_type"] == "lab"
+
+
+def test_only_one_active_session_per_user_across_boards(client):
+    """A person can be in only one board at a time: while active on A, an
+    Access on a *different* board B is refused (409), and B becomes
+    reachable only after A is finished."""
+    a, b = _create_two_labs(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    ra = client.post("/api/reservations/access-now", json={"lab_id": a})
+    assert ra.status_code == 201 and ra.json()["status"] == "active"
+
+    rb = client.post("/api/reservations/access-now", json={"lab_id": b})
+    assert rb.status_code == 409
+
+    client.post(f"/api/reservations/{ra.json()['id']}/complete")
+    rb_retry = client.post("/api/reservations/access-now", json={"lab_id": b})
+    assert rb_retry.status_code == 201 and rb_retry.json()["status"] == "active"
+
+
+def test_reservation_cannot_overlap_your_own_reservation_on_another_board(client):
+    """You may reserve different boards, but only at non-overlapping times -
+    you can't be handed two boards for the same window."""
+    a, b = _create_two_labs(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    slot = datetime.utcnow() + timedelta(hours=2)
+    date = slot.strftime("%Y-%m-%d")
+    time = slot.strftime("%H:%M")
+
+    first = client.post(
+        "/api/reservations",
+        json={"lab_id": a, "reservation_date": date, "reservation_time": time},
+    )
+    assert first.status_code == 201
+
+    # Same instant, different board -> refused for this user.
+    second = client.post(
+        "/api/reservations",
+        json={"lab_id": b, "reservation_date": date, "reservation_time": time},
+    )
+    assert second.status_code == 409
+
+
+def test_different_users_may_reserve_the_same_slot_on_different_boards(client):
+    """The one-board-at-a-time rule is per person, not global: two
+    different users booking the same time on different boards is fine."""
+    a, b = _create_two_labs(client)
+    register(client, "user1", "user1@example.com")
+    register(client, "user2", "user2@example.com")
+
+    slot = datetime.utcnow() + timedelta(hours=2)
+    date = slot.strftime("%Y-%m-%d")
+    time = slot.strftime("%H:%M")
+
+    login(client, "user1")
+    r1 = client.post(
+        "/api/reservations",
+        json={"lab_id": a, "reservation_date": date, "reservation_time": time},
+    )
+    assert r1.status_code == 201
+
+    login(client, "user2")
+    r2 = client.post(
+        "/api/reservations",
+        json={"lab_id": b, "reservation_date": date, "reservation_time": time},
+    )
+    assert r2.status_code == 201
+
+
 def test_access_now_grants_the_free_board_and_refuses_a_second_user(client):
     """The board has no waiting queue: the first user to Access a free
     board gets it immediately; a second user, while it's in use, is

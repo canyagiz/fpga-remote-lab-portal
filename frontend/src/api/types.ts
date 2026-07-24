@@ -57,6 +57,11 @@ export interface LabAccess {
 
 export type ReservationStatus = "pending" | "active" | "completed" | "cancelled" | "expired";
 
+// The two experiences the same physical board can be served in: "demo"
+// (button-driven, pre-built bitstreams) vs "lab" (upload and program your
+// own .sof/.bit). Mirrors backend ReservationAccessType.
+export type AccessType = "demo" | "lab";
+
 export interface Reservation {
   id: number;
   lab_id: number;
@@ -64,6 +69,7 @@ export interface Reservation {
   reservation_date: string | null;
   reservation_time: string | null;
   status: ReservationStatus;
+  access_type: AccessType;
   queue_position: number;
   created_at: string;
   usage_start_time: string | null;
@@ -372,6 +378,31 @@ export interface DetectedDevices {
   capture: DetectedDevice;
   videos: string[];
   serial: string[];
+}
+
+export interface HwDevice {
+  id: string;
+  path: string;
+  label: string;
+}
+
+export interface HardwareScan {
+  kind: string;
+  devices: HwDevice[];
+}
+
+export interface PiProvisionRequest {
+  pi_host: string;
+  ssh_user: string;
+  ssh_password: string;
+  board: string;
+}
+
+export interface PiProvisionJobStarted {
+  success: boolean;
+  job_id: string;
+  pi_host: string;
+  status: string;
 }
 
 export class ApiError extends Error {

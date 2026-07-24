@@ -5,7 +5,10 @@ import {
   Device,
   GapReport,
   DetectedDevices,
+  HardwareScan,
   InstallerUploaded,
+  PiProvisionJobStarted,
+  PiProvisionRequest,
   SshCheckResult,
   SshCredentials,
   LabRequirement,
@@ -17,6 +20,7 @@ import {
   Shuttle,
   ShuttleEnrolled,
   UnclaimedDevice,
+  AccessType,
   AdminUserDetail,
   AdminUserSummary,
   ApiError,
@@ -120,15 +124,21 @@ export const accessLab = (id: number) => get<LabAccess>(`/api/labs/${id}/access`
 
 export const getMyReservations = () => get<Reservation[]>("/api/reservations/mine");
 
-export const makeReservation = (labId: number, date: string, time: string) =>
+export const makeReservation = (
+  labId: number,
+  date: string,
+  time: string,
+  accessType: AccessType,
+) =>
   post<Reservation>("/api/reservations", {
     lab_id: labId,
     reservation_date: date,
     reservation_time: time,
+    access_type: accessType,
   });
 
-export const accessNow = (labId: number) =>
-  post<Reservation>("/api/reservations/access-now", { lab_id: labId });
+export const accessNow = (labId: number, accessType: AccessType) =>
+  post<Reservation>("/api/reservations/access-now", { lab_id: labId, access_type: accessType });
 export const cancelReservation = (id: number) => post<Reservation>(`/api/reservations/${id}/cancel`);
 export const completeLabUsage = (id: number) => post<Reservation>(`/api/reservations/${id}/complete`);
 export const getCalendar = () => get<CalendarEntry[]>("/api/reservations/calendar");
@@ -292,5 +302,13 @@ export const checkSsh = (id: number, creds: SshCredentials) =>
   post<SshCheckResult>(`/api/admin/fleet/shuttles/${id}/check-ssh`, creds);
 export const detectDevices = (id: number, creds: SshCredentials) =>
   post<DetectedDevices>(`/api/admin/fleet/shuttles/${id}/detect-devices`, creds);
+
+export const scanHardware = (id: number, body: SshCredentials & { kind: string }) =>
+  post<HardwareScan>(`/api/admin/fleet/shuttles/${id}/scan-hardware`, body);
+
+export const provisionPi = (data: PiProvisionRequest) =>
+  post<PiProvisionJobStarted>("/api/admin/fleet/pi/provision", data);
+export const getPiProvisionStatus = (jobId: string) =>
+  get<ProvisionJobStatus>(`/api/admin/fleet/pi/provision/${jobId}`);
 
 export { ApiError };

@@ -167,6 +167,27 @@ def test_access_granted_after_taking_a_free_board(client):
     mock_start.assert_called_once()
 
 
+def test_access_passes_the_reservation_mode_to_the_hardware_session(client):
+    """The reservation's mode is handed to the hardware container at
+    session-creation time (via start_weblab_session's `mode`, which rides in
+    request.user -> the overlay's client_data), so the overlay can serve the
+    bitstream-upload panel for a lab session rather than the demo controls.
+    Carried in the session payload, not the URL: the container's own redirect
+    from the session-entry URL to its index page would drop a query param."""
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    client.post("/api/reservations/access-now", json={"lab_id": lab_id, "access_type": "lab"})
+    with patch(
+        "app.routers.labs.start_weblab_session",
+        return_value="http://10.30.70.23:5003/foo/callback/fake-session-id",
+    ) as mock_start:
+        response = client.get(f"/api/labs/{lab_id}/access")
+    assert response.status_code == 200
+    assert mock_start.call_args.kwargs["mode"] == "lab"
+
+
 def test_access_reuses_cached_session_on_repeated_calls(client):
     """Regression test: every call to /access used to start a brand-new
     WebLab session on the same physical board, so opening several tabs (or

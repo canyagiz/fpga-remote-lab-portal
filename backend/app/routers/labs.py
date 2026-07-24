@@ -134,7 +134,7 @@ def access_lab(
         else:
             elapsed = 0
         remaining = max(int(settings.session_duration_seconds - elapsed), 30)
-        back_url = f"{str(request.base_url).rstrip('/')}/labs"
+        back_url = f"{str(request.base_url).rstrip('/')}/boards"
 
         try:
             session_url = start_weblab_session(
@@ -145,6 +145,9 @@ def access_lab(
                 # Health already checked above, so this is the address of
                 # the shuttle currently holding the board.
                 backend_url=resolved.backend_url if resolved else None,
+                # Demo vs Lab, carried into the hardware session so the
+                # overlay serves the matching panel (see services/weblab.py).
+                mode=reservation.access_type.value,
             )
         except (httpx.HTTPError, WeblabSessionError) as err:
             # This reservation never opened a session (weblab_session_url

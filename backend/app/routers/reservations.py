@@ -15,6 +15,7 @@ from app.services.availability import (
     ACCESS_GRACE_PERIOD as _ACCESS_GRACE_PERIOD,
     SESSION_LENGTH as _SESSION_LENGTH,
     access_deadline as _access_deadline,
+    overlapping_own_reservation as _overlapping_own_reservation,
     overlapping_reservation as _overlapping_reservation,
     reservation_window as _reservation_window,
 )
@@ -76,6 +77,7 @@ def _to_out(reservation: Reservation) -> ReservationOut:
         reservation_date=reservation.reservation_date,
         reservation_time=reservation.reservation_time,
         status=reservation.status,
+        access_type=reservation.access_type,
         queue_position=reservation.queue_position,
         created_at=reservation.created_at,
         usage_start_time=_utc(usage_start) if usage_start is not None else None,
@@ -93,6 +95,18 @@ def _has_open_reservation(db: Session, user_id: int, lab_id: int) -> bool:
         )
     )
     return existing is not None
+
+
+def _active_reservation_for_user(db: Session, user_id: int) -> Reservation | None:
+    """The user's single in-progress session, if any, across ALL boards.
+    Enforces one active session per person: they can hold several future
+    reservations, but be *in* only one lab (demo or lab) at a time."""
+    return db.scalar(
+        select(Reservation).where(
+            Reservation.user_id == user_id,
+            Reservation.status == ReservationStatus.active,
+        )
+    )
 
 
 @router.get("/mine", response_model=list[ReservationOut])
@@ -178,12 +192,26 @@ def make_reservation(
             detail="That time slot overlaps with an existing reservation for this lab",
         )
 
+    # And a person can only be in one place at a time: reject a slot that
+    # overlaps any of *this user's* own open reservations on other boards
+    # too, so they can't book two boards for the same window.
+    own_overlap = _overlapping_own_reservation(db, user.id, scheduled_at, scheduled_end)
+    if own_overlap is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"This overlaps your reservation for {own_overlap.lab.name} at that time. "
+                "You can only use one board at a time - pick a different slot."
+            ),
+        )
+
     reservation = Reservation(
         user_id=user.id,
         lab_id=payload.lab_id,
         reservation_date=payload.reservation_date,
         reservation_time=payload.reservation_time,
         status=ReservationStatus.pending,
+        access_type=payload.access_type,
         queue_position=0,
     )
     db.add(reservation)
@@ -222,6 +250,20 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
     )
     if active_own is not None:
         return _to_out(active_own)
+
+    # One active session per person, across every board and both modes: if
+    # they are already in a lab (necessarily a *different* one - a same-lab
+    # active session returned just above), refuse to open a second rather
+    # than silently handing them two live boards at once.
+    active_elsewhere = _active_reservation_for_user(db, user.id)
+    if active_elsewhere is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"You already have an active session on {active_elsewhere.lab.name}. "
+                "Finish it before starting another board."
+            ),
+        )
 
     # Refuse to hand out or promote a reservation to active when the
     # board itself is not currently fit to serve - a reservation that can
@@ -291,6 +333,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
         user_id=user.id,
         lab_id=payload.lab_id,
         status=ReservationStatus.active,
+        access_type=payload.access_type,
         queue_position=0,
         usage_start_time=now,
     )

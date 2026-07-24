@@ -6,7 +6,7 @@ import email_validator
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import settings
-from app.models import LabStatus, ReservationStatus, UserRole
+from app.models import LabStatus, ReservationAccessType, ReservationStatus, UserRole
 
 
 class MessageOut(BaseModel):
@@ -238,10 +238,14 @@ class ReservationCreate(BaseModel):
     lab_id: int
     reservation_date: date
     reservation_time: time
+    # Which mode this scheduled slot is for - defaults to demo so any
+    # older client that doesn't send it keeps the pre-Lab-mode behaviour.
+    access_type: ReservationAccessType = ReservationAccessType.demo
 
 
 class JoinQueueRequest(BaseModel):
     lab_id: int
+    access_type: ReservationAccessType = ReservationAccessType.demo
 
 
 class ReservationOut(BaseModel):
@@ -251,6 +255,7 @@ class ReservationOut(BaseModel):
     reservation_date: date | None
     reservation_time: time | None
     status: ReservationStatus
+    access_type: ReservationAccessType
     queue_position: int
     created_at: datetime
     # Only set once the session is actually running (status == active).
@@ -746,3 +751,39 @@ class DetectedDevices(BaseModel):
     capture: DetectedDevice
     videos: list[str] = []
     serial: list[str] = []
+
+
+# ---- Generic hardware scan (setup wizard) ----------------------------
+
+
+class HwDevice(BaseModel):
+    id: str
+    path: str
+    label: str
+
+
+class HardwareScan(BaseModel):
+    kind: str
+    devices: list[HwDevice]
+
+
+class ScanHardwareRequest(SshCredentials):
+    kind: str
+
+
+# ---- Pi companion provisioning (setup wizard) -------------------------
+
+
+class PiProvisionRequest(BaseModel):
+    pi_host: str = Field(min_length=1, max_length=255)
+    ssh_user: str = Field(default="pi", min_length=1, max_length=64)
+    ssh_password: str = Field(min_length=1, max_length=256)
+    # "civ" | "arty" today - cyclone-x/cyclone-v have no script yet.
+    board: str = Field(min_length=1, max_length=32)
+
+
+class PiProvisionJobStarted(BaseModel):
+    success: bool = True
+    job_id: str
+    pi_host: str
+    status: str

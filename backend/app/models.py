@@ -25,6 +25,17 @@ class ReservationStatus(str, enum.Enum):
     expired = "expired"
 
 
+class ReservationAccessType(str, enum.Enum):
+    # Which experience the same physical board is served in. "demo" is the
+    # button-driven walkthrough over pre-built bitstreams; "lab" hands the
+    # user the drag-and-drop panel to program their own .sof/.bit. Same
+    # board either way, so the mode is a property of the reservation, not
+    # two separate catalogue entries - and the two can never run at once
+    # because there is only one board behind them.
+    demo = "demo"
+    lab = "lab"
+
+
 class TwoFactorType(str, enum.Enum):
     email = "email"
 
@@ -135,6 +146,15 @@ class Reservation(Base):
     reservation_time: Mapped[time | None] = mapped_column(Time, nullable=True)
     status: Mapped[ReservationStatus] = mapped_column(
         Enum(ReservationStatus), default=ReservationStatus.pending
+    )
+    # Demo (pre-built bitstreams, button-driven) vs Lab (user uploads and
+    # programs their own bitstream). Chosen when the reservation is made
+    # and honoured when it is accessed - the same board serves either, so
+    # this rides on the reservation rather than duplicating the catalogue.
+    access_type: Mapped[ReservationAccessType] = mapped_column(
+        Enum(ReservationAccessType),
+        default=ReservationAccessType.demo,
+        server_default="demo",
     )
     queue_position: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

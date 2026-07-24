@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import * as api from "../api/client";
-import { LabUsageStat, MyStats, Reservation, ReservationStatus } from "../api/types";
+import { AccessType, LabUsageStat, MyStats, Reservation, ReservationStatus } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { openLabWindow } from "../lib/labWindow";
@@ -185,13 +185,15 @@ export default function DashboardPage() {
     }
   }
 
-  async function accessLab(labId: number, reservationId: number) {
+  async function accessLab(labId: number, reservationId: number, mode: AccessType) {
     setBusyId(reservationId);
     try {
       // Activates a scheduled reservation whose time has come (or resumes
       // an already-active one) and opens the hardware - no need to visit
-      // the Labs page separately.
-      await api.accessNow(labId);
+      // the Boards page separately. The mode is the one this reservation
+      // was booked in; access-now keeps the stored mode when it promotes a
+      // scheduled slot, so this just mirrors what the board will serve.
+      await api.accessNow(labId, mode);
       const access = await api.accessLab(labId);
       openLabWindow(labId, access.backend_url);
       await refresh();
@@ -259,6 +261,7 @@ export default function DashboardPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <strong className="font-semibold">{r.lab_name}</strong>
                       <Badge variant={statusVariant[r.status]}>{r.status}</Badge>
+                      <Badge variant="outline">{r.access_type}</Badge>
                       {scheduledStart && (
                         <span className="text-sm text-muted-foreground">
                           scheduled for{" "}
@@ -282,7 +285,7 @@ export default function DashboardPage() {
                           size="sm"
                           disabled={busyId === r.id || !canAccessScheduled}
                           title={canAccessScheduled ? undefined : "Not available until the scheduled time"}
-                          onClick={() => accessLab(r.lab_id, r.id)}
+                          onClick={() => accessLab(r.lab_id, r.id, r.access_type)}
                         >
                           {canAccessScheduled ? "Access" : "Not yet"}
                         </Button>
@@ -293,7 +296,7 @@ export default function DashboardPage() {
                             size="sm"
                             variant="secondary"
                             disabled={busyId === r.id}
-                            onClick={() => accessLab(r.lab_id, r.id)}
+                            onClick={() => accessLab(r.lab_id, r.id, r.access_type)}
                           >
                             Access
                           </Button>

@@ -90,6 +90,33 @@ def overlapping_reservation(
     return None
 
 
+def overlapping_own_reservation(
+    db: Session, user_id: int, start: datetime, end: datetime, exclude_id: int | None = None
+) -> Reservation | None:
+    """First open reservation belonging to this user - on ANY board - whose
+    occupied window overlaps [start, end). Unlike overlapping_reservation
+    (which is scoped to one lab, to protect the board), this protects the
+    person: nobody can be handed two boards for the same moment, so a user
+    may reserve different boards only at non-overlapping times. Half-open,
+    same as overlapping_reservation, so back-to-back slots don't collide."""
+    reservations = db.scalars(
+        select(Reservation).where(
+            Reservation.user_id == user_id,
+            Reservation.status.in_([ReservationStatus.pending, ReservationStatus.active]),
+        )
+    ).all()
+    for other in reservations:
+        if exclude_id is not None and other.id == exclude_id:
+            continue
+        window = reservation_window(other)
+        if window is None:
+            continue
+        other_start, other_end = window
+        if start < other_end and other_start < end:
+            return other
+    return None
+
+
 def next_available_at(db: Session, lab_id: int, now: datetime | None = None) -> datetime | None:
     """Earliest moment at/after `now` when a fresh SESSION_LENGTH-long
     session could start on this board without overlapping any open

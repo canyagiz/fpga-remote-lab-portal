@@ -8,8 +8,8 @@ import CalendarPage from "./pages/CalendarPage";
 import DashboardPage from "./pages/DashboardPage";
 import FleetGraphPage from "./pages/FleetGraphPage";
 import FleetPage from "./pages/FleetPage";
+import BoardsPage from "./pages/BoardsPage";
 import HomePage from "./pages/HomePage";
-import LabsPage from "./pages/LabsPage";
 import ProfilePage from "./pages/ProfilePage";
 import UserProfilePage from "./pages/UserProfilePage";
 
@@ -32,13 +32,16 @@ export default function App() {
           }
         />
         <Route
-          path="/labs"
+          path="/boards"
           element={
             <ProtectedRoute>
-              <LabsPage />
+              <BoardsPage />
             </ProtectedRoute>
           }
         />
+        {/* Old path kept as a redirect so existing links/bookmarks and the
+            hardware container's back-URL still land somewhere valid. */}
+        <Route path="/labs" element={<Navigate to="/boards" replace />} />
         <Route
           path="/calendar"
           element={

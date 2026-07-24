@@ -29,6 +29,7 @@ def start_weblab_session(
     duration_seconds: int,
     back_url: str,
     backend_url: str | None = None,
+    mode: str = "demo",
 ) -> str:
     # backend_url overrides lab.backend_url when the lab is bound to a
     # deployment, so the session is opened on whichever shuttle actually
@@ -36,6 +37,14 @@ def start_weblab_session(
     # caller on exactly the behaviour it had.
     base = backend_url or lab.backend_url
     now = datetime.now(timezone.utc)
+    # `mode` (demo|lab) rides in request.user, which the hardware container
+    # exposes to its overlay as on_start's client_data and, thereafter, as
+    # weblab_user.request_client_data (see labdiscoverylib views.py:
+    # client_initial_data = request_data['request'].get('user')). That store
+    # is per-session and survives the container's own redirect from the
+    # session-entry URL to its index page - unlike a query param on the URL,
+    # which the redirect drops before the page ever reads it. Older overlays
+    # that don't look at "mode" simply ignore the extra key.
     response = httpx.post(
         f"{base}{_SESSION_PATH}",
         auth=(settings.weblab_username, settings.weblab_password),
@@ -43,7 +52,7 @@ def start_weblab_session(
             "request": {
                 "locale": "en",
                 "ldeReservationId": f"fpga-remote-lab-{user.id}-{lab.id}-{int(now.timestamp())}",
-                "user": {},
+                "user": {"mode": mode},
                 "server": {},
                 "backUrl": back_url,
             },
