@@ -55,6 +55,41 @@
     # ================================================================
     #  LAB CONTAINER  (Docker + the board services for this shuttle)
     # ================================================================
+    - name: Refresh Proxmox's template catalog
+      ansible.builtin.command: pveam update
+      changed_when: false
+
+    - name: Resolve the current Debian LXC template name
+      # `pveam download` needs an exact filename and Proxmox's catalog
+      # gets patch releases often enough that a pinned one goes stale in
+      # weeks (hit in practice: 12.7-1 no longer existed) - so this
+      # always takes whatever the CATALOG currently calls the newest
+      # build matching lxc_template_pattern, sorted by version, rather
+      # than trusting a filename written down in group_vars.
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        pveam available --section system
+        | awk '{print $2}'
+        | grep '^{{ lxc_template_pattern }}'
+        | sort -V | tail -1
+      args:
+        executable: /bin/bash
+      register: _lxc_template_lookup
+      changed_when: false
+
+    - name: A matching template must actually exist in the catalog
+      ansible.builtin.assert:
+        that: "_lxc_template_lookup.stdout | length > 0"
+        fail_msg: >-
+          No template matching "{{ lxc_template_pattern }}" in Proxmox's
+          catalog (pveam available --section system). Check the pattern
+          in group_vars/all.yml, or run pveam update on this host by hand
+          to see what's actually offered.
+
+    - name: Use it for the rest of this run
+      ansible.builtin.set_fact:
+        lxc_template: "{{ _lxc_template_lookup.stdout }}"
+
     - name: Ensure the Debian LXC template is downloaded
       ansible.builtin.command: "pveam download {{ lxc_template_storage }} {{ lxc_template }}"
       args:

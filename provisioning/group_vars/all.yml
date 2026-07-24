@@ -23,7 +23,12 @@ board_service_map:
   arty: "fpga-lab-arty"
 
 # --- LXC base template (fetched from Proxmox's CDN if missing) ----------
-lxc_template: "debian-12-standard_12.7-1_amd64.tar.zst"
+# Distro/major-version only - Proxmox's own template catalog gets patch
+# releases fairly often (12.7-1, 12.12-1, ...) and `pveam download` needs
+# an exact filename match, so pinning one here just goes stale. The
+# playbook resolves this pattern to whatever the CURRENT exact filename
+# is at run time (see "Resolve the current Debian LXC template name").
+lxc_template_pattern: "debian-12-standard"
 lxc_template_storage: "local"
 lxc_rootfs_storage: "local-lvm"
 lxc_bridge: "vmbr0"
