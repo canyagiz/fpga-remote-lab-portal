@@ -1,0 +1,248 @@
+---
+# Turn a bare Raspberry Pi (already imaged, SSH reachable) into a working
+# board companion: clones the public pi-companions repo onto the Pi
+# itself and deploys whichever board's io_interface script + systemd
+# units it documents. No golden image, no files pushed from the control
+# node - the Pi pulls its own copy from GitHub, same philosophy as
+# provision_shuttle.yml.
+#
+#   ansible-playbook -i <(echo "[pis]
+#   10.30.70.43 ansible_user=pi") provision_pi.yml -e "pi_board=civ" --ask-pass
+#
+# Only civ (Cyclone IV) and arty (Arty Z7) have a real io_interface script
+# today - cyclone-x and cyclone-v are "not yet connected" in the repo
+# itself (no script exists to deploy), so this refuses those with a clear
+# reason rather than pretending to succeed.
+
+- name: Provision a Raspberry Pi board companion
+  hosts: pis
+  become: true
+  gather_facts: true
+
+  vars:
+    pi_companions_repo_url: "https://github.com/canyagiz/fpga-remote-lab-pi-companions.git"
+    pi_companions_repo_ref: "main"
+    pi_clone_dir: "/home/pi/fpga-remote-lab-pi-companions"
+    supported_boards: ["civ", "arty"]
+
+  pre_tasks:
+    - name: A board must be given, and it must have a real companion script
+      ansible.builtin.assert:
+        that:
+          - "pi_board is defined"
+          - "pi_board in supported_boards"
+        fail_msg: >-
+          pi_board must be one of {{ supported_boards }}. cyclone-x and
+          cyclone-v have no io_interface script in the pi-companions repo
+          yet - see its README: "not yet connected/testable". Write and
+          commit that script first (the repo's own suggestion is to base
+          it on cyclone-iv's), then this can deploy it the same way.
+
+    - name: This must actually be a Raspberry Pi, not some other host
+      ansible.builtin.command: cat /proc/device-tree/model
+      register: pi_model
+      changed_when: false
+      failed_when: "'Raspberry Pi' not in pi_model.stdout"
+
+    - name: What does /usr/bin/python3 on the Pi itself actually report
+      # ansible_facts['python_version'] is Ansible's OWN interpreter for
+      # this connection (falls back to python2 on a host this old) - not
+      # necessarily what "python3" resolves to on the box, which is what
+      # actually matters here since that's what the systemd units invoke.
+      ansible.builtin.command: python3 --version
+      register: pi_python3_version
+      changed_when: false
+      failed_when: false
+
+    - name: The OS must be new enough for this repo's Python (f-strings, gpiozero/lgpio, evdev all need it)
+      # Caught in practice against a real Pi 3 still on Raspbian Jessie
+      # (Debian 8, Python 3.4.2, from 2015): python3-evdev/python3-lgpio
+      # don't exist in a repo that old, and io_interface.py's f-strings
+      # would fail to even parse under Python 3.4 regardless. No package
+      # substitution fixes this - the SD card has to be reflashed. Fail
+      # here, early and clearly, instead of a confusing mid-install "no
+      # package matching ..." several tasks later.
+      ansible.builtin.assert:
+        that: "ansible_facts['distribution_major_version'] | int >= 11"
+        fail_msg: >-
+          This Pi is running {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_version'] }}
+          ({{ pi_python3_version.stdout | default('no python3 binary found') }})
+          - too old for this repo (built/tested against Raspberry Pi OS
+          Trixie, Debian 13). Reflash the SD card with a current Raspberry
+          Pi OS (Desktop image, not Lite) using Raspberry Pi Imager,
+          enable SSH and auto-login as user pi in its "Edit Settings"
+          step, then re-run
+          this. No package or code change here can fix an OS this old.
+
+  tasks:
+    - name: Base packages
+      ansible.builtin.apt:
+        name: [git, feh, python3-evdev, python3-gpiozero, python3-lgpio, python3-pil]
+        state: present
+        update_cache: true
+
+    - name: Clone (or update) the pi-companions repo on the Pi itself
+      ansible.builtin.git:
+        repo: "{{ pi_companions_repo_url }}"
+        version: "{{ pi_companions_repo_ref }}"
+        dest: "{{ pi_clone_dir }}"
+        force: true
+
+    # ================================================================
+    #  Cyclone IV
+    # ================================================================
+    - name: "civ: deploy io_interface.py + systemd units"
+      when: pi_board == "civ"
+      block:
+        - name: Copy io_interface.py to /home/pi (matches the README exactly)
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/cyclone-iv/io_interface.py"
+            dest: /home/pi/io_interface.py
+            remote_src: true
+            owner: pi
+            group: pi
+
+        - name: Install the two systemd units
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/cyclone-iv/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            remote_src: true
+          loop: ["civ-lab.service", "civ-slideshow.service"]
+          register: civ_units
+
+        - name: HDMI fix - force the connector "connected" across power cycles
+          # [all] sections in config.txt merge across repeated occurrences,
+          # but blockinfile's markers still make re-running this idempotent
+          # rather than appending duplicate copies. Content mirrors
+          # cyclone-iv/config.txt.append verbatim - inlined rather than
+          # lookup('file', ...), which reads from the ANSIBLE CONTROLLER
+          # (the portal), not the Pi where that file was just cloned to.
+          ansible.builtin.blockinfile:
+            path: /boot/firmware/config.txt
+            marker: "# {mark} pi-companions civ HDMI connected-override"
+            block: |
+              [all]
+              hdmi_force_hotplug=1
+          register: civ_config_txt
+
+        - name: HDMI fix - force 1280x720 from labwc autostart
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/cyclone-iv/labwc-autostart"
+            dest: /home/pi/.config/labwc/autostart
+            remote_src: true
+            owner: pi
+            group: pi
+            mode: "0755"
+
+        - name: Generate the neutral custom-image placeholder
+          ansible.builtin.command: python3 {{ pi_clone_dir }}/cyclone-iv/make_custom_placeholder.py
+          args:
+            chdir: /home/pi
+            creates: /home/pi/custom_neutral.jpg
+          become_user: pi
+
+        - name: Gallery directory exists
+          ansible.builtin.file:
+            path: /home/pi/Desktop/pics
+            state: directory
+            owner: pi
+            group: pi
+
+        - name: Seed the custom-upload slot from the neutral placeholder
+          ansible.builtin.copy:
+            src: /home/pi/custom_neutral.jpg
+            dest: /home/pi/Desktop/pics/zz_custom.jpg
+            remote_src: true
+            owner: pi
+            group: pi
+
+        - name: Enable the services
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            daemon_reload: true
+            enabled: true
+            state: restarted
+          loop: ["civ-lab.service", "civ-slideshow.service"]
+
+        - name: Reboot needed for the config.txt HDMI fix and labwc autostart
+          ansible.builtin.debug:
+            msg: >-
+              io_interface.py is running (port 20000 should answer now).
+              The HDMI connected-override only takes effect after a reboot -
+              reboot this Pi once before relying on Experiments 2/3's video.
+          when: civ_config_txt.changed
+
+        - name: Gallery demo images are NOT in this repo (known gap)
+          ansible.builtin.debug:
+            msg: >-
+              civ's actual demo slideshow images (0_Testbild_FH.png,
+              a_stripes0.bmp, street_0..7.bmp) are static lab content not
+              tracked in pi-companions - this playbook does not source
+              them. Copy them from another working Cyclone IV Pi's
+              /home/pi/Desktop/pics/, or from CT300's
+              FPGA_Vision_Remote_Lab_experiment/Experiment_files/images/,
+              before this board is usable end-to-end.
+
+    # ================================================================
+    #  Arty Z7
+    # ================================================================
+    - name: "arty: deploy arty_io_interface.py + systemd unit"
+      when: pi_board == "arty"
+      block:
+        - name: Copy arty_io_interface.py to /home/pi
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/arty-z7/arty_io_interface.py"
+            dest: /home/pi/arty_io_interface.py
+            remote_src: true
+            owner: pi
+            group: pi
+
+        - name: Install the systemd unit
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/arty-z7/arty-lab.service"
+            dest: /etc/systemd/system/arty-lab.service
+            remote_src: true
+
+        - name: MNIST preset images (shipped in the repo itself)
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/arty-z7/mnist_images/"
+            dest: /home/pi/mnist_images/
+            remote_src: true
+            owner: pi
+            group: pi
+
+        - name: Enable the service
+          ansible.builtin.systemd:
+            name: arty-lab.service
+            daemon_reload: true
+            enabled: true
+            state: restarted
+
+  post_tasks:
+    - name: Which service to report on
+      ansible.builtin.set_fact:
+        pi_service_name: "{{ 'civ-lab.service' if pi_board == 'civ' else 'arty-lab.service' }}"
+
+    - name: Confirm it is actually listening (a few retries - the service can take a moment to bind)
+      ansible.builtin.command: timeout 2 bash -c "echo > /dev/tcp/127.0.0.1/20000"
+      register: listening
+      changed_when: false
+      failed_when: false
+      retries: 5
+      delay: 2
+      until: listening.rc == 0
+
+    - name: Result - listening
+      ansible.builtin.debug:
+        msg: >-
+          io_interface is listening on :20000 - the fleet page's network
+          detector will pick this Pi up on its next scan.
+      when: listening.rc == 0
+
+    - name: Result - not listening yet
+      ansible.builtin.debug:
+        msg: >-
+          Service enabled, but nothing answered on :20000 yet - check
+          `systemctl status {{ pi_service_name }}` on the Pi.
+      when: listening.rc != 0

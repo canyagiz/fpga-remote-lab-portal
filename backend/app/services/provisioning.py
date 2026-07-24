@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import re
+
+from app.services.discovery import PI_OUIS
 import subprocess
 import tempfile
 import threading
@@ -326,3 +328,244 @@ def detect_devices(host, user, password):
         "videos": videos,
         "serial": found["ser"],
     }
+
+
+# --- Generic per-kind hardware scan (modular; used by HardwareDetector) -
+
+def _lsusb_devices(out, pattern):
+    devs = []
+    for line in out.splitlines():
+        if not re.search(pattern, line, re.I):
+            continue
+        m = re.match(r"Bus (\d+) Device (\d+):", line)
+        if not m:
+            continue
+        bus, dev = m.group(1), m.group(2)
+        lm = re.search(r"ID [0-9a-fA-F]{4}:[0-9a-fA-F]{4}\s*(.*)", line)
+        label = ((lm.group(1).strip() if lm else line.strip())[:60]) or "USB device"
+        devs.append({"id": f"{bus}:{dev}", "path": f"/dev/bus/usb/{bus}/{dev}", "label": label})
+    return devs
+
+
+def scan_hardware(host, user, password, kind):
+    """List the devices of one `kind` currently present on the shuttle.
+
+    The caller snapshots this, asks the operator to plug the device in,
+    scans again, and treats whatever newly appeared as the device being
+    identified - which is the only reliable way to tell, say, one
+    USB-Blaster from another (they share a vendor:product id)."""
+    if kind in ("usb_blaster", "capture"):
+        _, out, _ = _ssh(host, user, password, "lsusb")
+        pattern = r"09fb:|Altera|USB-Blaster" if kind == "usb_blaster" else r"magewell"
+        return {"kind": kind, "devices": _lsusb_devices(out, pattern)}
+    if kind == "video":
+        _, out, _ = _ssh(host, user, password, "ls /dev/v4l/by-id/ 2>/dev/null || true")
+        return {"kind": kind, "devices": [
+            {"id": n, "path": f"/dev/v4l/by-id/{n}", "label": n} for n in out.split()
+        ]}
+    if kind == "network":
+        return {"kind": kind, "devices": scan_network_devices(host, user, password)}
+    raise ProvisionError(f"Unknown device kind: {kind!r}")
+
+
+# --- Network device (Pi companion) detection, run FROM the shuttle -----
+#
+# discovery.py's scan is deliberately scoped to the portal's own subnet -
+# it cannot see a Pi on a link-local segment wired directly to a shuttle
+# (e.g. CX/CV's 169.254.x.x UART bridges, private to that machine). So
+# this runs the equivalent probe over SSH, from the shuttle itself, across
+# whatever interfaces IT has - the only vantage point that can see them
+# all regardless of topology.
+
+_NETWORK_SCAN_SCRIPT = r"""
+python3 - <<'PYEOF'
+import re, socket, subprocess, threading
+
+def local_subnets():
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global", "up"],
+                          capture_output=True, text=True).stdout
+    nets = []
+    for line in out.splitlines():
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", line)
+        if m and int(m.group(2)) >= 22:  # bound the sweep to <=1024 addresses
+            nets.append((m.group(1), int(m.group(2))))
+    return nets
+
+def hosts_in(ip, plen):
+    a, b, c, d = (int(x) for x in ip.split("."))
+    base = (a << 24) | (b << 16) | (c << 8) | d
+    host_bits = 32 - plen
+    network = base & (~0 << host_bits) & 0xFFFFFFFF
+    for i in range(1, min(2 ** host_bits, 1024) - 1):
+        n = network + i
+        yield f"{(n>>24)&255}.{(n>>16)&255}.{(n>>8)&255}.{n&255}"
+
+targets = set()
+for ip, plen in local_subnets():
+    targets.update(hosts_in(ip, plen))
+
+found = []
+lock = threading.Lock()
+sem = threading.Semaphore(64)
+
+def probe(ip):
+    with sem:
+        try:
+            s = socket.create_connection((ip, 20000), timeout=0.3)
+            s.close()
+            with lock:
+                found.append(ip)
+        except OSError:
+            pass
+
+threads = [threading.Thread(target=probe, args=(ip,)) for ip in targets]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+
+neigh = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True).stdout
+macs = {}
+for line in neigh.splitlines():
+    parts = line.split()
+    if "lladdr" in parts:
+        macs[parts[0]] = parts[parts.index("lladdr") + 1]
+
+for ip in sorted(found, key=lambda a: tuple(int(x) for x in a.split("."))):
+    print(f"PI={ip}|{macs.get(ip, '')}")
+PYEOF
+"""
+
+
+def scan_network_devices(host, user, password):
+    """Probe every subnet the shuttle itself is directly attached to for
+    hosts answering on 20000 - the Pi companions' io_interface port, the
+    same signal discovery.py uses. A short TCP connect-and-close, same as
+    that scan: no payload is ever sent, so this cannot trigger any board
+    action."""
+    rc, out, err = _ssh(host, user, password, _NETWORK_SCAN_SCRIPT, timeout=30)
+    if rc != 0 and not out.strip():
+        msg = (err or "network scan failed").strip().splitlines()
+        raise ProvisionError(msg[-1] if msg else "Could not scan the shuttle's network")
+
+    devices = []
+    for line in out.splitlines():
+        if not line.startswith("PI="):
+            continue
+        ip, _, mac = line[3:].partition("|")
+        oui = mac.replace(":", "")[:6].lower() if mac else ""
+        vendor = "Raspberry Pi" if oui in PI_OUIS else "unrecognised device"
+        label = f"{ip} - {vendor}" + (f" ({mac})" if mac else "")
+        devices.append({"id": ip, "path": f"{ip}:20000", "label": label})
+    return devices
+
+
+# --- Pi companion provisioning (separate job registry: a Pi is a bare
+# network device, not a Shuttle row in this database) ------------------
+
+PI_PLAYBOOK = "provision_pi.yml"
+PI_SUPPORTED_BOARDS = ("civ", "arty")
+
+
+@dataclass
+class PiProvisionJob:
+    job_id: str
+    pi_host: str
+    status: str = "pending"
+    returncode: int | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    _log: list[str] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def append(self, line: str) -> None:
+        with self._lock:
+            self._log.append(line.rstrip("\n"))
+
+    def snapshot(self) -> list[str]:
+        with self._lock:
+            return list(self._log)
+
+
+_PI_JOBS: dict[str, PiProvisionJob] = {}
+_PI_JOBS_LOCK = threading.Lock()
+
+
+def get_pi_job(job_id: str) -> PiProvisionJob | None:
+    with _PI_JOBS_LOCK:
+        return _PI_JOBS.get(job_id)
+
+
+def start_pi_provision(req) -> PiProvisionJob:
+    if req.board not in PI_SUPPORTED_BOARDS:
+        raise ProvisionError(
+            f"'{req.board}' has no companion script in the pi-companions repo yet "
+            f"(only {', '.join(PI_SUPPORTED_BOARDS)} do). cyclone-x/cyclone-v are "
+            "\"not yet connected\" there - write and commit io_interface.py for it "
+            "first, based on cyclone-iv's."
+        )
+
+    extra_vars = {
+        "ansible_host": req.pi_host,
+        "ansible_user": req.ssh_user,
+        "ansible_password": req.ssh_password,
+        "ansible_become_password": req.ssh_password,
+        "pi_board": req.board,
+    }
+
+    job = PiProvisionJob(job_id=uuid.uuid4().hex, pi_host=req.pi_host)
+    with _PI_JOBS_LOCK:
+        _PI_JOBS[job.job_id] = job
+
+    threading.Thread(target=_run_pi, args=(job, req.pi_host, extra_vars), daemon=True).start()
+    return job
+
+
+def _run_pi(job: PiProvisionJob, host: str, extra_vars: dict) -> None:
+    job.status = "running"
+    job.started_at = datetime.utcnow()
+
+    inv = tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False)
+    var = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+    try:
+        os.chmod(var.name, 0o600)
+        inv.write(f"[pis]\n{host}\n")
+        inv.flush()
+        inv.close()
+        json.dump(extra_vars, var)
+        var.flush()
+        var.close()
+
+        cmd = ["ansible-playbook", "-i", inv.name, PI_PLAYBOOK, "-e", f"@{var.name}"]
+        job.append(f"$ ansible-playbook -i <inventory> {PI_PLAYBOOK} -e @<vars>")
+
+        env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "False", "ANSIBLE_FORCE_COLOR": "0"}
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=str(PROVISIONING_DIR), env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+        except FileNotFoundError:
+            job.append("ansible-playbook not found. Install it in the portal container: apt-get install -y ansible sshpass")
+            job.status = "failed"
+            job.returncode = 127
+            return
+
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            job.append(line)
+        proc.wait()
+        job.returncode = proc.returncode
+        job.status = "succeeded" if proc.returncode == 0 else "failed"
+    except Exception as exc:  # noqa: BLE001
+        job.append(f"provisioning crashed: {exc!r}")
+        job.status = "failed"
+        if job.returncode is None:
+            job.returncode = 1
+    finally:
+        for path in (inv.name, var.name):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        job.finished_at = datetime.utcnow()

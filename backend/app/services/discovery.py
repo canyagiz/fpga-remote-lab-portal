@@ -42,6 +42,10 @@ _PI_OUIS = {"b827eb", "dca632", "e45f01", "28cdc1", "d83add", "2ccf67"}
 # Proxmox assigns container/VM NICs from this range on this host.
 _PROXMOX_OUIS = {"bc2411"}
 
+# Public alias - services/provisioning.py's network-device detector reuses
+# this so "what counts as a Pi" is defined in exactly one place.
+PI_OUIS = _PI_OUIS
+
 
 @dataclass
 class DiscoveredHost:

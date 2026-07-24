@@ -12,7 +12,6 @@ import {
   Board,
   Deployment,
   Device,
-  DetectedDevices,
   GapReport,
   Lab,
   LabRequirement,
@@ -24,6 +23,9 @@ import {
   UnclaimedDevice,
 } from "../api/types";
 import { useToast } from "../context/ToastContext";
+import { HardwareDetector } from "../components/HardwareDetector";
+import { FoundNetworkDevice, NetworkDeviceDetector } from "../components/NetworkDeviceDetector";
+import { PiProvisionDialog } from "../components/PiProvisionDialog";
 
 const FAMILIES = [
   { value: "cyclone_iv", label: "Cyclone IV" },
@@ -1793,11 +1795,11 @@ function LabeledInput({
   );
 }
 
-/** The setup wizard. Step 1 proves we can SSH in at all; step 2 scans the
- *  machine for its hardware so the operator confirms what was detected
- *  rather than typing device paths; step 3 runs the playbook with a live
- *  log. The token is rotated and injected server-side, so it never shows
- *  here. */
+/** The setup wizard. Step 1 proves we can SSH in; step 2 lets the operator
+ *  pick boards and, per device, run the guided HardwareDetector (plug it
+ *  in, we find the one that newly appeared). Provisioning works with zero
+ *  boards too - a shuttle can be set up now and have boards attached
+ *  later. Step 3 runs the playbook with a live log. */
 function ProvisionWizard({
   shuttle,
   onClose,
@@ -1818,8 +1820,6 @@ function ProvisionWizard({
   const [connectMsg, setConnectMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [boards, setBoards] = useState<string[]>([]);
-  const [detecting, setDetecting] = useState(false);
-  const [detected, setDetected] = useState<DetectedDevices | null>(null);
   const [usbBlaster, setUsbBlaster] = useState("/dev/usb-blaster");
   const [magewell, setMagewell] = useState("/dev/magewell");
   const [video0, setVideo0] = useState("/dev/video0");
@@ -1827,6 +1827,8 @@ function ProvisionWizard({
   const [artyUsbBus, setArtyUsbBus] = useState("/dev/bus/usb");
   const [editPaths, setEditPaths] = useState(false);
   const [uart, setUart] = useState<Record<string, { host: string; port: string }>>({});
+  const [networkDevices, setNetworkDevices] = useState<FoundNetworkDevice[]>([]);
+  const [piProvisionHost, setPiProvisionHost] = useState<string | null>(null);
 
   const [quartusPath, setQuartusPath] = useState("");
   const [installerMode, setInstallerMode] = useState<"upload" | "path">("upload");
@@ -1846,8 +1848,6 @@ function ProvisionWizard({
     setConnecting(false);
     setConnectMsg(null);
     setBoards([]);
-    setDetecting(false);
-    setDetected(null);
     setUsbBlaster("/dev/usb-blaster");
     setMagewell("/dev/magewell");
     setVideo0("/dev/video0");
@@ -1855,6 +1855,7 @@ function ProvisionWizard({
     setArtyUsbBus("/dev/bus/usb");
     setEditPaths(false);
     setUart({});
+    setNetworkDevices([]);
     setQuartusPath("");
     setInstallerMode("upload");
     setUploading(false);
@@ -1881,32 +1882,6 @@ function ProvisionWizard({
       setConnecting(false);
     }
   }
-
-  // Entering step 2 for the first time: scan the shuttle for its hardware.
-  useEffect(() => {
-    if (step !== 2 || !shuttle || detected || detecting) return;
-    let active = true;
-    setDetecting(true);
-    api
-      .detectDevices(shuttle.id, creds())
-      .then((d) => {
-        if (!active) return;
-        setDetected(d);
-        setUsbBlaster(d.usb_blaster.path);
-        setMagewell(d.capture.path);
-        if (d.videos[0]) setVideo0(d.videos[0]);
-        if (d.videos[1]) setVideo1(d.videos[1]);
-      })
-      .catch((err) => {
-        if (active) showError(err instanceof api.ApiError ? err.message : "Device scan failed");
-      })
-      .finally(() => {
-        if (active) setDetecting(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [step, shuttle, detected, detecting]);
 
   useEffect(() => {
     if (!shuttle || !jobId) return;
@@ -2073,6 +2048,7 @@ function ProvisionWizard({
               <div className="mt-4 space-y-4">
                 <div>
                   <Label>Boards attached to this shuttle</Label>
+                  <p className="text-xs text-muted-foreground">None is fine — you can provision now and attach boards later.</p>
                   <div className="mt-1 grid grid-cols-2 gap-2">
                     {PROV_BOARDS.map((b) => (
                       <label key={b.value} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -2083,57 +2059,30 @@ function ProvisionWizard({
                   </div>
                 </div>
 
-                <div className="rounded-md border p-3">
-                  <div className="flex items-center justify-between">
-                    <Label>Detected on the shuttle</Label>
-                    {detecting && <span className="text-xs text-muted-foreground">Scanning…</span>}
-                  </div>
-                  {detected && !detecting && (
-                    <ul className="mt-2 space-y-1 text-xs">
-                      <li>
-                        {detected.usb_blaster.present ? "✓" : "—"} USB-Blaster: <code className="font-mono">{usbBlaster}</code>
-                        {detected.usb_blaster.info ? ` (${detected.usb_blaster.info.trim()})` : ""}
-                      </li>
-                      <li>
-                        {detected.capture.present ? "✓" : "—"} Capture card: <code className="font-mono">{magewell}</code>
-                      </li>
-                      <li>
-                        {detected.videos.length ? "✓" : "—"} Video: <code className="font-mono">{video0}</code>, <code className="font-mono">{video1}</code>
-                      </li>
-                    </ul>
-                  )}
-                  <div className="mt-2 flex items-center gap-3">
-                    <button type="button" className="text-xs text-muted-foreground underline" onClick={() => setDetected(null)} disabled={detecting}>
-                      Re-scan
-                    </button>
+                {needsQuartus && (
+                  <div className="space-y-2 rounded-md border p-3">
+                    <Label>Detect attached hardware</Label>
+                    <p className="text-xs text-muted-foreground">
+                      For each device: click Detect, plug it into the shuttle when prompted, then confirm — we identify the
+                      one that newly appeared and save it.
+                    </p>
+                    <HardwareDetector shuttle={shuttle} creds={creds} kind="usb_blaster" title="USB-Blaster (JTAG programmer)" instruction="Connect the board's USB-Blaster to the shuttle." current={usbBlaster} onDetected={setUsbBlaster} />
+                    <HardwareDetector shuttle={shuttle} creds={creds} kind="capture" title="Magewell capture card" instruction="Connect the HDMI capture card to the shuttle." current={magewell} onDetected={setMagewell} />
                     <label className="flex items-center gap-1 text-xs text-muted-foreground">
                       <input type="checkbox" checked={editPaths} onChange={(e) => setEditPaths(e.target.checked)} />
                       Edit paths manually
                     </label>
-                  </div>
-                  {editPaths && (
-                    <div className="mt-2 space-y-2">
-                      <LabeledInput label="USB-Blaster" value={usbBlaster} onChange={setUsbBlaster} />
-                      <LabeledInput label="Magewell capture" value={magewell} onChange={setMagewell} />
-                      <div className="flex gap-2">
-                        <LabeledInput label="video0" value={video0} onChange={setVideo0} />
-                        <LabeledInput label="video1" value={video1} onChange={setVideo1} />
+                    {editPaths && (
+                      <div className="space-y-2">
+                        <LabeledInput label="USB-Blaster" value={usbBlaster} onChange={setUsbBlaster} />
+                        <LabeledInput label="Magewell capture" value={magewell} onChange={setMagewell} />
+                        <div className="flex gap-2">
+                          <LabeledInput label="video0" value={video0} onChange={setVideo0} />
+                          <LabeledInput label="video1" value={video1} onChange={setVideo1} />
+                        </div>
+                        {artySelected && <LabeledInput label="Arty USB bus" value={artyUsbBus} onChange={setArtyUsbBus} />}
                       </div>
-                      {artySelected && <LabeledInput label="Arty USB bus" value={artyUsbBus} onChange={setArtyUsbBus} />}
-                    </div>
-                  )}
-                </div>
-
-                {boards.length > 0 && (
-                  <div className="space-y-2">
-                    <Label>Board UART bridge (host : port)</Label>
-                    {boards.map((b) => (
-                      <div key={b} className="flex items-center gap-2">
-                        <span className="w-12 font-mono text-xs">{b}</span>
-                        <Input value={uart[b]?.host ?? ""} onChange={(e) => setUartField(b, "host", e.target.value)} placeholder="10.30.70.50" />
-                        <Input className="w-24" value={uart[b]?.port ?? "20000"} onChange={(e) => setUartField(b, "port", e.target.value)} placeholder="20000" />
-                      </div>
-                    ))}
+                    )}
                   </div>
                 )}
 
@@ -2180,9 +2129,62 @@ function ProvisionWizard({
                   </div>
                 )}
 
+                {boards.length > 0 && (
+                  <div className="space-y-3 rounded-md border p-3">
+                    <div>
+                      <Label>Detect UART bridges (Raspberry Pi companions)</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Click Detect for a baseline, then connect each board\'s Pi to the shuttle\'s network and click
+                        Detect again — anything new joins the list, ready to assign to a board below.
+                      </p>
+                    </div>
+                    <NetworkDeviceDetector
+                      shuttle={shuttle}
+                      creds={creds}
+                      found={networkDevices}
+                      onFoundChange={setNetworkDevices}
+                      renderAction={(d) => (
+                        <Button size="sm" variant="secondary" onClick={() => setPiProvisionHost(d.ip)}>
+                          Provision
+                        </Button>
+                      )}
+                    />
+                    <PiProvisionDialog piHost={piProvisionHost} onClose={() => setPiProvisionHost(null)} />
+
+                    <div className="space-y-2">
+                      <Label>Board UART bridge (host : port)</Label>
+                      {boards.map((b) => (
+                        <div key={b} className="flex items-center gap-2">
+                          <span className="w-12 font-mono text-xs">{b}</span>
+                          <Input value={uart[b]?.host ?? ""} onChange={(e) => setUartField(b, "host", e.target.value)} placeholder="e.g. 10.30.70.x" />
+                          <Input className="w-24" value={uart[b]?.port ?? "20000"} onChange={(e) => setUartField(b, "port", e.target.value)} placeholder="20000" />
+                          {networkDevices.length > 0 && (
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const dev = networkDevices.find((d) => d.ip === e.target.value);
+                                if (dev) {
+                                  setUartField(b, "host", dev.ip);
+                                  setUartField(b, "port", "20000");
+                                }
+                              }}
+                              className="h-9 rounded-md border border-input bg-transparent px-2 text-xs"
+                            >
+                              <option value="">Use detected…</option>
+                              {networkDevices.map((d) => (
+                                <option key={d.ip} value={d.ip}>{d.label}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-between gap-2 pt-2">
                   <Button variant="secondary" onClick={() => setStep(1)}>Back</Button>
-                  <Button disabled={boards.length === 0 || (needsQuartus && !quartusPath.trim()) || starting} onClick={start}>
+                  <Button disabled={(needsQuartus && !quartusPath.trim()) || starting} onClick={start}>
                     {starting ? "Starting…" : "Start provisioning"}
                   </Button>
                 </div>

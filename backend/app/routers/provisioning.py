@@ -21,10 +21,14 @@ from app.deps import require_admin
 from app.models import Shuttle
 from app.schemas import (
     DetectedDevices,
+    HardwareScan,
     InstallerUploaded,
+    PiProvisionJobStarted,
+    PiProvisionRequest,
     ProvisionJobStarted,
     ProvisionJobStatus,
     ProvisionRequest,
+    ScanHardwareRequest,
     SshCheckResult,
     SshCredentials,
 )
@@ -174,3 +178,43 @@ def detect_devices_endpoint(shuttle_id: int, payload: SshCredentials, db: Sessio
         return provisioning.detect_devices(host, payload.ssh_user, payload.ssh_password)
     except provisioning.ProvisionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+
+
+@router.post("/shuttles/{shuttle_id}/scan-hardware", response_model=HardwareScan)
+def scan_hardware_endpoint(shuttle_id: int, payload: ScanHardwareRequest, db: Session = Depends(get_db)):
+    """List the shuttle's devices of one kind, for the diff-based
+    HardwareDetector. Reused for USB-Blaster, capture card and video."""
+    shuttle = db.get(Shuttle, shuttle_id)
+    if shuttle is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Shuttle not found")
+    host = (payload.ssh_host or shuttle.address or "").strip()
+    if not host:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No address to reach this shuttle over SSH.")
+    try:
+        return provisioning.scan_hardware(host, payload.ssh_user, payload.ssh_password, payload.kind)
+    except provisioning.ProvisionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+
+
+@router.post("/pi/provision", response_model=PiProvisionJobStarted, status_code=status.HTTP_202_ACCEPTED)
+def provision_pi(payload: PiProvisionRequest):
+    """Start provisioning a Raspberry Pi board companion. Unlike a
+    shuttle, a Pi isn't enrolled anywhere in this database - it's just an
+    IP the operator points at, identified by whichever board's script it
+    should run."""
+    try:
+        job = provisioning.start_pi_provision(payload)
+    except provisioning.ProvisionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+    return PiProvisionJobStarted(job_id=job.job_id, pi_host=payload.pi_host, status=job.status)
+
+
+@router.get("/pi/provision/{job_id}", response_model=ProvisionJobStatus)
+def pi_provision_status(job_id: str):
+    job = provisioning.get_pi_job(job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such provisioning job")
+    return ProvisionJobStatus(
+        job_id=job.job_id, shuttle_id=0, status=job.status, returncode=job.returncode,
+        started_at=job.started_at, finished_at=job.finished_at, log=job.snapshot(),
+    )
