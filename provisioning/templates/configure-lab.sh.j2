@@ -81,33 +81,6 @@ echo "==> Point .env at wherever Quartus actually installed ($QUARTUS_PGM)"
 sed -i "s#^QUARTUS_BIN_DIR=.*#QUARTUS_BIN_DIR=$(dirname "$QUARTUS_PGM")#" .env
 {% endif %}
 
-echo "==> Redis (labdiscoverylib's session/reservation backend)"
-# Every board image (fpga-lab:latest, and fpga-lab-z7:latest which is
-# built FROM it) uses labdiscoverylib, which needs Redis - not
-# board-specific, not optional. It has to be reachable at the docker
-# bridge's gateway address (the board containers only see 172.18.0.1,
-# not 127.0.0.1) once dockerd creates that bridge, so the override below
-# makes systemd start Redis after Docker rather than racing it on boot.
-if ! command -v redis-server >/dev/null 2>&1; then
-  apt-get install -y --no-install-recommends redis-server
-fi
-sed -i 's/^bind .*/bind 127.0.0.1 172.18.0.1 -::1/' /etc/redis/redis.conf
-sed -i 's/^protected-mode .*/protected-mode no/' /etc/redis/redis.conf
-mkdir -p /etc/systemd/system/redis-server.service.d
-cat > /etc/systemd/system/redis-server.service.d/override.conf <<'EOF'
-[Unit]
-# redis.conf binds to the docker bridge gateway (172.18.0.1) so the board
-# containers can reach it, and that address only exists once dockerd has
-# created its bridge - starting redis before docker finishes means it
-# fails to bind, crashes, and can hit systemd's restart-rate-limit before
-# docker is ready, leaving it down until someone notices by hand.
-After=docker.service
-Wants=docker.service
-EOF
-systemctl daemon-reload
-systemctl enable redis-server
-systemctl restart redis-server
-
 {% if image_strategy == 'build' %}
 echo "==> Building images from the hardware repo"
 docker build -t fpga-lab:latest -f FPGA_Vision_Remote_Lab_experiment/Dockerfile FPGA_Vision_Remote_Lab_experiment
@@ -125,5 +98,58 @@ docker tag  {{ image_registry }}/fpga-lab-z7:latest fpga-lab-z7:latest
 {% endif %}
 
 echo "==> Bringing up this shuttle's board services"
+# Redis (next) has to come AFTER this, not before: labdiscoverylib needs
+# it reachable at the compose project's own bridge gateway, and that
+# network is only created here, by compose itself, on its first ever
+# run - not by dockerd starting. (After=docker.service alone covers a
+# REBOOT fine, where the network already exists in Docker's persisted
+# state and just needs recreating - it does nothing for a network that
+# has never existed before.) The board containers will crash-loop for a
+# few seconds until Redis is up right after this; restart: always in the
+# compose file recovers them on its own, and the explicit restart below
+# just avoids waiting out that backoff.
 docker compose up -d {{ compose_services | join(' ') }}
+
+echo "==> Redis (labdiscoverylib's session/reservation backend)"
+# Every board image (fpga-lab:latest, and fpga-lab-z7:latest which is
+# built FROM it) uses labdiscoverylib, which needs Redis - not
+# board-specific, not optional. Never assume the bridge gateway is
+# 172.18.0.1 - Docker assigns it, and while that's what this happened to
+# get, a host with other docker networks already using that range would
+# get something else. Ask docker what it actually is instead. Compose v2's
+# default network name is <project>_default, and the project name is this
+# directory's basename (fpga-lab) unless docker-compose.yml sets `name:`
+# or COMPOSE_PROJECT_NAME overrides it - neither is true here, confirmed
+# against the actual network compose creates ("fpga-lab_default").
+GATEWAY="$(docker network inspect fpga-lab_default -f '{{ '{{' }} (index .IPAM.Config 0).Gateway {{ '}}' }}')"
+if [ -z "$GATEWAY" ]; then
+  echo "Could not determine the docker bridge gateway for network $COMPOSE_NET - Redis needs this to be reachable from the board containers." >&2
+  exit 1
+fi
+echo "Redis will bind the compose network's gateway: $GATEWAY"
+
+if ! command -v redis-server >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends redis-server
+fi
+sed -i "s/^bind .*/bind 127.0.0.1 ${GATEWAY} -::1/" /etc/redis/redis.conf
+sed -i 's/^protected-mode .*/protected-mode no/' /etc/redis/redis.conf
+mkdir -p /etc/systemd/system/redis-server.service.d
+cat > /etc/systemd/system/redis-server.service.d/override.conf <<'EOF'
+[Unit]
+# redis.conf binds to the docker bridge's gateway address so the board
+# containers can reach it. That's only meaningful once the bridge itself
+# exists, which - after the FIRST provision run (this script) has
+# already created it once - happens again on every reboot as soon as
+# dockerd recreates its persisted networks. This override keeps redis
+# from racing that on future boots; it isn't what makes the very first
+# run work (this script's own ordering, redis after `compose up`, does).
+After=docker.service
+Wants=docker.service
+EOF
+systemctl daemon-reload
+systemctl enable redis-server
+systemctl restart redis-server
+
+echo "==> Restarting board services now that Redis is reachable"
+docker compose restart {{ compose_services | join(' ') }}
 docker compose ps
