@@ -1829,6 +1829,7 @@ function ProvisionWizard({
   const [uart, setUart] = useState<Record<string, { host: string; port: string }>>({});
   const [networkDevices, setNetworkDevices] = useState<FoundNetworkDevice[]>([]);
   const [piProvisionHost, setPiProvisionHost] = useState<string | null>(null);
+  const [manualPiHost, setManualPiHost] = useState("");
 
   const [quartusPath, setQuartusPath] = useState("");
   const [installerMode, setInstallerMode] = useState<"upload" | "path">("upload");
@@ -1856,6 +1857,7 @@ function ProvisionWizard({
     setEditPaths(false);
     setUart({});
     setNetworkDevices([]);
+    setManualPiHost("");
     setQuartusPath("");
     setInstallerMode("upload");
     setUploading(false);
@@ -2134,8 +2136,10 @@ function ProvisionWizard({
                     <div>
                       <Label>Detect UART bridges (Raspberry Pi companions)</Label>
                       <p className="text-xs text-muted-foreground">
-                        Click Detect for a baseline, then connect each board\'s Pi to the shuttle\'s network and click
-                        Detect again — anything new joins the list, ready to assign to a board below.
+                        For a Pi that already runs its companion software: click Detect for a baseline, connect it to the
+                        shuttle's network, click Detect again — anything new joins the list below, ready to assign to a
+                        board. This only finds Pis that already answer on :20000 - a brand new, unconfigured Pi never will,
+                        no matter how many times you unplug/replug it. Use "Provision a new Pi" below for that one first.
                       </p>
                     </div>
                     <NetworkDeviceDetector
@@ -2149,6 +2153,22 @@ function ProvisionWizard({
                         </Button>
                       )}
                     />
+
+                    <div className="space-y-1 border-t pt-3">
+                      <Label>Provision a new Pi</Label>
+                      <p className="text-xs text-muted-foreground">
+                        A brand new Pi has no companion software yet, so it can never show up in Detect above. Type its IP
+                        directly (find it from your router/switch, or from the shuttle: <code className="font-mono">ip neigh show</code>)
+                        and install the software on it now.
+                      </p>
+                      <div className="flex gap-2">
+                        <Input value={manualPiHost} onChange={(e) => setManualPiHost(e.target.value)} placeholder="10.30.70.43" className="max-w-[200px]" />
+                        <Button size="sm" variant="secondary" disabled={!manualPiHost.trim()} onClick={() => setPiProvisionHost(manualPiHost.trim())}>
+                          Provision this Pi
+                        </Button>
+                      </div>
+                    </div>
+
                     <PiProvisionDialog piHost={piProvisionHost} onClose={() => setPiProvisionHost(null)} />
 
                     <div className="space-y-2">
