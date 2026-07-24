@@ -138,7 +138,7 @@ export function PiProvisionDialog({
                   {phase === "succeeded" && "Done. Re-scan on the Hardware step to confirm it now answers on :20000."}
                   {phase === "failed" && `Failed (exit ${status?.returncode ?? "?"}). See the log below.`}
                 </p>
-                <pre className="max-h-72 overflow-auto rounded-md border bg-muted p-3 font-mono text-[11px] leading-relaxed">
+                <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-md border bg-muted p-3 font-mono text-[11px] leading-relaxed">
                   {(status?.log ?? []).join("\n") || "Starting…"}
                 </pre>
                 <div className="flex justify-end gap-2">
