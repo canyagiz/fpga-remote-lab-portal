@@ -1836,6 +1836,21 @@ function ProvisionWizard({
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
 
+  // Network: "dhcp" needs nothing else. "manual" is required on a
+  // network with no DHCP server - confirmed in practice on this fleet's
+  // own lab VLAN (a DHCPDISCOVER there gets no DHCPOFFER at all), so
+  // there is no sane default to silently fall back to.
+  const [networkMode, setNetworkMode] = useState<"dhcp" | "manual">("dhcp");
+  const [labIp, setLabIp] = useState("");
+  const [agentIp, setAgentIp] = useState("");
+  const [networkGateway, setNetworkGateway] = useState("10.30.70.1");
+  // Independent of DHCP vs manual - a network can hand out a working
+  // lease and still refuse actual DNS lookups to public resolvers
+  // (confirmed separately here: 8.8.8.8/1.1.1.1/9.9.9.9 all refused on
+  // port 53). Leave blank to keep whatever the container gets by default.
+  const [dnsNameservers, setDnsNameservers] = useState("");
+  const [weblabPassword, setWeblabPassword] = useState("");
+
   const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<ProvisionJobStatus | null>(null);
   const [starting, setStarting] = useState(false);
@@ -1862,6 +1877,12 @@ function ProvisionWizard({
     setInstallerMode("upload");
     setUploading(false);
     setUploadPct(0);
+    setNetworkMode("dhcp");
+    setLabIp("");
+    setAgentIp("");
+    setNetworkGateway("10.30.70.1");
+    setDnsNameservers("");
+    setWeblabPassword("");
     setJobId(null);
     setStatus(null);
     setStarting(false);
@@ -1959,6 +1980,12 @@ function ProvisionWizard({
         },
         board_uart,
         quartus_installer_path: quartusPath.trim(),
+        network_mode: networkMode,
+        lab_ip: labIp.trim(),
+        agent_ip: agentIp.trim(),
+        network_gateway: networkGateway.trim(),
+        dns_nameservers: dnsNameservers.trim(),
+        weblab_password: weblabPassword,
       };
       const started = await api.provisionShuttle(shuttle.id, payload);
       setStatus(null);
@@ -2202,9 +2229,61 @@ function ProvisionWizard({
                   </div>
                 )}
 
+                <div className="space-y-2 rounded-md border p-3">
+                  <Label>Network</Label>
+                  <div className="flex gap-4 text-xs">
+                    <label className="flex items-center gap-1">
+                      <input type="radio" checked={networkMode === "dhcp"} onChange={() => setNetworkMode("dhcp")} />
+                      Automatic (DHCP)
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <input type="radio" checked={networkMode === "manual"} onChange={() => setNetworkMode("manual")} />
+                      Manual (static IP)
+                    </label>
+                  </div>
+                  {networkMode === "manual" && (
+                    <div className="space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        Required on a network with no DHCP server to fall back to - confirmed on this fleet's own lab VLAN
+                        (a DHCPDISCOVER there gets no DHCPOFFER at all).
+                      </p>
+                      <div className="flex gap-2">
+                        <LabeledInput label="Lab container IP" value={labIp} onChange={setLabIp} />
+                        <LabeledInput label="Agent container IP" value={agentIp} onChange={setAgentIp} />
+                      </div>
+                      <LabeledInput label="Gateway" value={networkGateway} onChange={setNetworkGateway} />
+                    </div>
+                  )}
+                  <div>
+                    <Label htmlFor="prov-dns">DNS servers (optional)</Label>
+                    <Input id="prov-dns" value={dnsNameservers} onChange={(e) => setDnsNameservers(e.target.value)} placeholder="e.g. 10.122.1.11 10.122.1.12" />
+                    <p className="text-xs text-muted-foreground">
+                      Independent of DHCP vs manual - leave blank to use whatever the network hands out. Set this if that
+                      default refuses public lookups (seen here: 8.8.8.8 / 1.1.1.1 / 9.9.9.9 all blocked on port 53).
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <Label htmlFor="prov-weblab">Lab app password</Label>
+                  <Input id="prov-weblab" type="password" value={weblabPassword} onChange={(e) => setWeblabPassword(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">
+                    The HTTP credential nginx/the portal use to reach this shuttle's lab container - must match whatever
+                    the portal is configured to send it.
+                  </p>
+                </div>
+
                 <div className="flex justify-between gap-2 pt-2">
                   <Button variant="secondary" onClick={() => setStep(1)}>Back</Button>
-                  <Button disabled={(needsQuartus && !quartusPath.trim()) || starting} onClick={start}>
+                  <Button
+                    disabled={
+                      (needsQuartus && !quartusPath.trim()) ||
+                      (networkMode === "manual" && (!labIp.trim() || !agentIp.trim())) ||
+                      !weblabPassword.trim() ||
+                      starting
+                    }
+                    onClick={start}
+                  >
                     {starting ? "Starting…" : "Start provisioning"}
                   </Button>
                 </div>

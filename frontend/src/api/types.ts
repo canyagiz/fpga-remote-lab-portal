@@ -331,6 +331,19 @@ export interface ProvisionRequest {
   device_map: Record<string, string>;
   board_uart: Record<string, { host: string; port: number }>;
   quartus_installer_path?: string;
+  // "dhcp" needs nothing else; "manual" requires lab_ip and agent_ip -
+  // this fleet's own lab VLAN has no DHCP server at all to fall back to.
+  network_mode?: "dhcp" | "manual";
+  lab_ip?: string;
+  agent_ip?: string;
+  network_gateway?: string;
+  // Independent of network_mode - a network can have working DHCP and
+  // still refuse public DNS lookups (confirmed here: 8.8.8.8/1.1.1.1/
+  // 9.9.9.9 all blocked on port 53).
+  dns_nameservers?: string;
+  // The lab container's HTTP credential (wsgi_app_patched.py) - required,
+  // no default, must match what the portal is configured to send.
+  weblab_password: string;
 }
 
 export interface ProvisionJobStarted {

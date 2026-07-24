@@ -114,6 +114,14 @@ def start_provision(db: Session, shuttle: Shuttle, req) -> ProvisionJob:
         "device_map": dict(req.device_map),
         "board_uart": dict(req.board_uart),
         "quartus_installer_path": req.quartus_installer_path,
+        "weblab_password": req.weblab_password,
+        # Empty strings when network_mode=dhcp - the playbook's own
+        # lab_net0/agent_net0 facts treat an empty lab_ip/agent_ip as
+        # "use ip=dhcp", so there is nothing extra to branch on here.
+        "lab_ip": req.lab_ip if req.network_mode == "manual" else "",
+        "agent_ip": req.agent_ip if req.network_mode == "manual" else "",
+        "network_gateway": req.network_gateway,
+        "dns_nameservers": req.dns_nameservers,
     }
 
     job = ProvisionJob(job_id=uuid.uuid4().hex, shuttle_id=shuttle.id)

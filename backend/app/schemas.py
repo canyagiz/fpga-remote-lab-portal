@@ -3,7 +3,7 @@ from datetime import date, datetime, time
 from urllib.parse import urlparse
 
 import email_validator
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.config import settings
 from app.models import LabStatus, ReservationAccessType, ReservationStatus, UserRole
@@ -695,6 +695,41 @@ class ProvisionRequest(BaseModel):
     board_uart: dict[str, dict] = Field(default_factory=dict)
     # Intel boards only: path on the shuttle to the licensed installer.
     quartus_installer_path: str = Field(default="", max_length=512)
+
+    # Network: "dhcp" needs nothing else below. "manual" makes lab_ip and
+    # agent_ip required - confirmed necessary in practice, not
+    # theoretical: this fleet's own lab VLAN has no DHCP server at all (a
+    # DHCPDISCOVER there gets no DHCPOFFER), so a network like that has no
+    # sane default to fall back to. Validated below rather than left to
+    # the playbook's own assert, so a missing IP is rejected before a job
+    # (and its SSH connection, container creation, ...) ever starts.
+    network_mode: str = Field(default="dhcp", max_length=16)
+    lab_ip: str = Field(default="", max_length=64)
+    agent_ip: str = Field(default="", max_length=64)
+    network_gateway: str = Field(default="10.30.70.1", max_length=64)
+    # Independent of network_mode - a network can have working DHCP and
+    # still hand out resolvers this container can't use (confirmed
+    # separately here: DHCP's own DNS worked for addressing, but every
+    # public resolver - 8.8.8.8, 1.1.1.1, 9.9.9.9 - was refused on port 53
+    # for actual lookups, evidently policy). Space-separated IPs.
+    dns_nameservers: str = Field(default="", max_length=128)
+
+    # The lab container's Flask app entrypoint (wsgi_app_patched.py) is
+    # .gitignore'd in the hardware repo because it needs this - the HTTP
+    # credential nginx/the portal use to reach it. No default: it has to
+    # match whatever the portal is actually configured to send, so a
+    # guessed value would silently produce a lab nobody can reach rather
+    # than fail loudly.
+    weblab_password: str = Field(min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def _manual_network_needs_both_ips(self):
+        if self.network_mode == "manual" and not (self.lab_ip.strip() and self.agent_ip.strip()):
+            raise ValueError(
+                "network_mode=manual requires both lab_ip and agent_ip - "
+                "this network has no DHCP to fall back to."
+            )
+        return self
 
 
 class ProvisionJobStarted(BaseModel):
