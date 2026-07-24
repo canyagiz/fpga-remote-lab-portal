@@ -69,11 +69,29 @@
           {{ ansible_facts['distribution_version'] }}
           ({{ pi_python3_version.stdout | default('no python3 binary found') }})
           - too old for this repo (built/tested against Raspberry Pi OS
-          Trixie, Debian 13). Reflash the SD card with a current Raspberry
-          Pi OS (Desktop image, not Lite) using Raspberry Pi Imager,
-          enable SSH and auto-login as user pi in its "Edit Settings"
-          step, then re-run
-          this. No package or code change here can fix an OS this old.
+          Trixie, Debian 13). No package or code change here can fix an OS
+          this old - the SD card has to be reflashed, on a different
+          computer, with Raspberry Pi Imager:
+
+          1) In Imager, pick "Raspberry Pi OS (64-bit)" - the current,
+          default option. NOT any "(Legacy, ...)" variant (an older
+          Debian release, and you would land right back here), and NOT
+          "Lite" (no desktop - civ/arty both need a graphical session for
+          feh's HDMI slideshow and the virtual keyboard).
+
+          2) Before writing, click the gear icon ("Edit Settings") and
+          set: hostname; username "pi"; a password (the one you will
+          type into this wizard); enable SSH with password authentication
+          (not key-only, since this playbook connects with a password);
+          and - easy to miss, but required - enable "auto-login to
+          desktop as user pi" on the OS Customisation / Services tabs.
+          Without auto-login, no one is ever logged into the desktop, so
+          feh and the virtual keyboard have nothing to attach to and the
+          whole HDMI/GPIO chain stays dark even once this playbook
+          succeeds.
+
+          3) Boot the Pi from the freshly written card, confirm it
+          answers SSH, then re-run this.
 
   tasks:
     - name: Base packages
