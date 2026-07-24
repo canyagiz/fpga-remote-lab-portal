@@ -1773,7 +1773,7 @@ function TemplateForm({ signatures, onDone }: { signatures: string[]; onDone: ()
 
 const PROV_BOARDS: { value: string; label: string; intel: boolean }[] = [
   { value: "civ", label: "Cyclone IV (Intel)", intel: true },
-  { value: "cx", label: "Cyclone V/X (Intel)", intel: true },
+  { value: "cx", label: "Cyclone 10 (Intel)", intel: true },
   { value: "cv", label: "Cyclone V (Intel)", intel: true },
   { value: "arty", label: "Arty Z7 (Xilinx)", intel: false },
 ];

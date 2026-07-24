@@ -8,9 +8,12 @@ import { ProvisionJobStatus } from "../api/types";
 
 const PI_BOARDS: { value: string; label: string; available: boolean }[] = [
   { value: "civ", label: "Cyclone IV", available: true },
+  // A direct copy of Cyclone IV's companion - CT300 speaks the same wire
+  // protocol to both (confirmed 2026-07-24). GPIO pin numbers are
+  // unverified for this board; the playbook flags that in its own log.
+  { value: "cv", label: "Cyclone V", available: true },
   { value: "arty", label: "Arty Z7", available: true },
-  { value: "cx", label: "Cyclone X", available: false },
-  { value: "cv", label: "Cyclone V", available: false },
+  { value: "cx", label: "Cyclone 10", available: false },
 ];
 
 /** Given a Pi that has answered a network scan (found by

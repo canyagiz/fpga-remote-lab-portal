@@ -464,7 +464,11 @@ def scan_network_devices(host, user, password):
 # network device, not a Shuttle row in this database) ------------------
 
 PI_PLAYBOOK = "provision_pi.yml"
-PI_SUPPORTED_BOARDS = ("civ", "arty")
+# cv reuses civ's io_interface.py verbatim - confirmed 2026-07-24 that
+# CT300's fpga-lab-cv container mounts the same c_x_lab_overlay CIV does,
+# so the wire protocol is identical (see pi-companions/cyclone-v/README.md).
+# GPIO pin numbers are copied unverified; switches may need remapping.
+PI_SUPPORTED_BOARDS = ("civ", "cv", "arty")
 
 
 @dataclass
@@ -500,9 +504,10 @@ def start_pi_provision(req) -> PiProvisionJob:
     if req.board not in PI_SUPPORTED_BOARDS:
         raise ProvisionError(
             f"'{req.board}' has no companion script in the pi-companions repo yet "
-            f"(only {', '.join(PI_SUPPORTED_BOARDS)} do). cyclone-x/cyclone-v are "
+            f"(only {', '.join(PI_SUPPORTED_BOARDS)} do). cyclone-x is "
             "\"not yet connected\" there - write and commit io_interface.py for it "
-            "first, based on cyclone-iv's."
+            "first, based on cyclone-iv's (or cyclone-v's - a direct copy, since "
+            "CT300 speaks the same protocol to every Intel board)."
         )
 
     extra_vars = {

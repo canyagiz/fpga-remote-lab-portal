@@ -9,10 +9,12 @@
 #   ansible-playbook -i <(echo "[pis]
 #   10.30.70.43 ansible_user=pi") provision_pi.yml -e "pi_board=civ" --ask-pass
 #
-# Only civ (Cyclone IV) and arty (Arty Z7) have a real io_interface script
-# today - cyclone-x and cyclone-v are "not yet connected" in the repo
-# itself (no script exists to deploy), so this refuses those with a clear
-# reason rather than pretending to succeed.
+# civ, cv and arty have a real io_interface script today - cv is a direct
+# copy of civ's (CT300 speaks the same protocol to both, confirmed
+# 2026-07-24), with its GPIO pin numbers not yet verified against the
+# actual Cyclone V board wiring. cyclone-x is still "not yet connected"
+# in the repo (no script exists to deploy), so this refuses that one with
+# a clear reason rather than pretending to succeed.
 
 - name: Provision a Raspberry Pi board companion
   hosts: pis
@@ -23,7 +25,12 @@
     pi_companions_repo_url: "https://github.com/canyagiz/fpga-remote-lab-pi-companions.git"
     pi_companions_repo_ref: "main"
     pi_clone_dir: "/home/pi/fpga-remote-lab-pi-companions"
-    supported_boards: ["civ", "arty"]
+    # cv reuses civ's io_interface.py verbatim - CT300's fpga-lab-cv
+    # container mounts the same c_x_lab_overlay CIV does (confirmed
+    # 2026-07-24), so the wire protocol is identical regardless of board.
+    # GPIO pin numbers are copied unverified from CIV's wiring - switches
+    # may need remapping once the board's real schematic is checked.
+    supported_boards: ["civ", "cv", "arty"]
 
   pre_tasks:
     - name: A board must be given, and it must have a real companion script
@@ -32,11 +39,11 @@
           - "pi_board is defined"
           - "pi_board in supported_boards"
         fail_msg: >-
-          pi_board must be one of {{ supported_boards }}. cyclone-x and
-          cyclone-v have no io_interface script in the pi-companions repo
-          yet - see its README: "not yet connected/testable". Write and
-          commit that script first (the repo's own suggestion is to base
-          it on cyclone-iv's), then this can deploy it the same way.
+          pi_board must be one of {{ supported_boards }}. cyclone-x has no
+          io_interface script in the pi-companions repo yet - see its
+          README: "not yet connected/testable". Write and commit that
+          script first (the repo's own suggestion is to base it on
+          cyclone-iv's/cyclone-v's), then this can deploy it the same way.
 
     - name: This must actually be a Raspberry Pi, not some other host
       ansible.builtin.command: cat /proc/device-tree/model
@@ -203,6 +210,107 @@
               before this board is usable end-to-end.
 
     # ================================================================
+    #  Cyclone V - a direct copy of the civ block above. CT300's
+    #  fpga-lab-cv container mounts the same c_x_lab_overlay CIV does, so
+    #  the wire protocol is identical; only the file names differ.
+    # ================================================================
+    - name: "cv: deploy io_interface.py + systemd units"
+      when: pi_board == "cv"
+      block:
+        - name: Copy io_interface.py to /home/pi (matches the README exactly)
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/cyclone-v/io_interface.py"
+            dest: /home/pi/io_interface.py
+            remote_src: true
+            owner: pi
+            group: pi
+
+        - name: Install the two systemd units
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/cyclone-v/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            remote_src: true
+          loop: ["cv-lab.service", "cv-slideshow.service"]
+          register: cv_units
+
+        - name: HDMI fix - force the connector "connected" across power cycles
+          ansible.builtin.blockinfile:
+            path: /boot/firmware/config.txt
+            marker: "# {mark} pi-companions cv HDMI connected-override"
+            block: |
+              [all]
+              hdmi_force_hotplug=1
+          register: cv_config_txt
+
+        - name: HDMI fix - force 1280x720 from labwc autostart
+          ansible.builtin.copy:
+            src: "{{ pi_clone_dir }}/cyclone-v/labwc-autostart"
+            dest: /home/pi/.config/labwc/autostart
+            remote_src: true
+            owner: pi
+            group: pi
+            mode: "0755"
+
+        - name: Generate the neutral custom-image placeholder
+          ansible.builtin.command: python3 {{ pi_clone_dir }}/cyclone-v/make_custom_placeholder.py
+          args:
+            chdir: /home/pi
+            creates: /home/pi/custom_neutral.jpg
+          become_user: pi
+
+        - name: Gallery directory exists
+          ansible.builtin.file:
+            path: /home/pi/Desktop/pics
+            state: directory
+            owner: pi
+            group: pi
+
+        - name: Seed the custom-upload slot from the neutral placeholder
+          ansible.builtin.copy:
+            src: /home/pi/custom_neutral.jpg
+            dest: /home/pi/Desktop/pics/zz_custom.jpg
+            remote_src: true
+            owner: pi
+            group: pi
+
+        - name: Enable the services
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            daemon_reload: true
+            enabled: true
+            state: restarted
+          loop: ["cv-lab.service", "cv-slideshow.service"]
+
+        - name: Reboot needed for the config.txt HDMI fix and labwc autostart
+          ansible.builtin.debug:
+            msg: >-
+              io_interface.py is running (port 20000 should answer now).
+              The HDMI connected-override only takes effect after a reboot -
+              reboot this Pi once before relying on this board's video.
+          when: cv_config_txt.changed
+
+        - name: GPIO pin numbers are unverified for this board (known gap)
+          ansible.builtin.debug:
+            msg: >-
+              SWITCH_PINS/BTN_NEXT_PIN/BTN_PRIOR_PIN in io_interface.py were
+              copied as-is from the Cyclone IV Pi's wiring - not yet
+              confirmed to match this board's actual GPIO wiring. The wire
+              protocol itself is confirmed correct (CT300 speaks the same
+              protocol to every Intel board); test switch00/switch01
+              against this board's real switches/LEDs and update the pin
+              numbers in cyclone-v/io_interface.py if they don't respond.
+
+        - name: Gallery demo images are NOT in this repo (known gap)
+          ansible.builtin.debug:
+            msg: >-
+              cv's actual demo slideshow images are static lab content not
+              tracked in pi-companions - this playbook does not source
+              them. Copy them from another working Cyclone V Pi's
+              /home/pi/Desktop/pics/, or from CT300's
+              FPGA_Vision_Remote_Lab_experiment/Experiment_files/images/,
+              before this board is usable end-to-end.
+
+    # ================================================================
     #  Arty Z7
     # ================================================================
     - name: "arty: deploy arty_io_interface.py + systemd unit"
@@ -240,7 +348,8 @@
   post_tasks:
     - name: Which service to report on
       ansible.builtin.set_fact:
-        pi_service_name: "{{ 'civ-lab.service' if pi_board == 'civ' else 'arty-lab.service' }}"
+        pi_service_name: >-
+          {{ {'civ': 'civ-lab.service', 'cv': 'cv-lab.service'}.get(pi_board, 'arty-lab.service') }}
 
     - name: Confirm it is actually listening (a few retries - the service can take a moment to bind)
       ansible.builtin.command: timeout 2 bash -c "echo > /dev/tcp/127.0.0.1/20000"
