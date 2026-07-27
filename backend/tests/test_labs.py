@@ -22,9 +22,12 @@ def _create_lab(client, **overrides):
 def test_seeded_lab_catalog_comes_from_labs_yaml(client):
     """The 4 real labs are seeded from backend/labs.yaml on startup (see
     app/main.py::_load_lab_catalog) - a regression test for that loader,
-    not for any particular lab's content."""
-    register(client, "user1", "user1@example.com")
-    login(client, "user1")
+    not for any particular lab's content. Checked from the admin view,
+    since the student-facing list only returns the published subset (see
+    test_students_only_see_published_labs below)."""
+    register(client, "root", "root@example.com")
+    login(client, "root")
+    make_admin("root")
 
     labs = client.get("/api/labs").json()
     assert len(labs) == 4
@@ -40,6 +43,18 @@ def test_seeded_lab_catalog_comes_from_labs_yaml(client):
         "Cyclone IV Lab",
         "Arty Z7 Lab",
     }
+
+
+def test_students_only_see_published_labs(client):
+    """A lab that isn't published is withdrawn from the catalogue
+    exactly like an unhealthy deployment - not shown as a disabled
+    "coming soon" card, just absent, and consistently so whether or not
+    it happens to be bound to a board."""
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    labs = client.get("/api/labs").json()
+    assert {lab["name"] for lab in labs} == {"Cyclone IV Lab", "Arty Z7 Lab"}
 
 
 def test_list_labs_includes_new_metadata_fields(client):

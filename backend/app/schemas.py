@@ -259,6 +259,18 @@ class LabCreate(BaseModel):
     guide_url: str | None = None
 
 
+class LabPublishRequest(BaseModel):
+    """Separate from deployment binding on purpose: a lab can be bound to
+    working hardware and still not be publicised yet (an admin verifying
+    a freshly-bound board before announcing it to students), and a
+    deployment failing later withdraws it from the catalogue without
+    ever touching this flag - the two questions ("does this have
+    hardware right now" and "should students be told about it at all")
+    are answered independently and both have to be true to serve it."""
+
+    is_public: bool
+
+
 class LabAccessOut(BaseModel):
     backend_url: str
 

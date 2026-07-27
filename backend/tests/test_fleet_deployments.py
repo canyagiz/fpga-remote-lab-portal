@@ -137,10 +137,13 @@ def _deploy(client, lab_id, template_id, board_id, port=5001):
 
 def test_labs_without_a_deployment_are_completely_unaffected(client):
     """The whole feature is opt-in. Until a lab is bound to a board it
-    behaves exactly as it did before any of this existed."""
+    behaves exactly as it did before any of this existed. Checked
+    against the published subset a student sees - two of the four
+    seeded labs start unpublished, which is a separate, pre-existing
+    concern from anything this feature adds (see test_labs.py)."""
     _student(client)
     labs = client.get("/api/labs").json()
-    assert len(labs) == 4
+    assert {lab["name"] for lab in labs} == {"Cyclone IV Lab", "Arty Z7 Lab"}
     for lab in labs:
         assert lab["deployment_status"] is None
         assert lab["unavailable_reason"] is None

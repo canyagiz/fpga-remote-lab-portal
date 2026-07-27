@@ -788,6 +788,10 @@ def create_deployment(payload: DeploymentCreate, db: Session = Depends(get_db)):
             detail="That lab already has a deployment - delete it first to rebind",
         )
     db.refresh(deployment)
+    # Deliberately does NOT touch lab.is_public: a freshly-bound board
+    # stays hidden from students until an admin explicitly publishes it
+    # via PATCH /labs/{id}/publish (see that endpoint's docstring - having
+    # hardware and being announced to students are separate questions).
     return _deployment_out(db, deployment)
 
 

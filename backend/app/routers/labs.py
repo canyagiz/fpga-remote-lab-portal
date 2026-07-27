@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user, require_admin
 from app.models import Lab, Reservation, ReservationStatus, User, UserRole
-from app.schemas import LabAccessOut, LabCreate, LabOut
+from app.schemas import LabAccessOut, LabCreate, LabOut, LabPublishRequest
 from app.services.availability import next_available_at
 from app.services import deployments
 from app.services import quota as quota_service
@@ -60,9 +60,14 @@ def list_labs(db: Session = Depends(get_db), user: User = Depends(get_current_us
     # failure is discovered by a student, mid-session, as a black video
     # feed. Admins keep seeing it, annotated with why, since hiding a
     # fault from the people who fix it helps nobody.
+    #
+    # is_public is filtered here too, not just left to the frontend: a
+    # student calling this endpoint directly must see the exact same
+    # catalogue the UI renders, not a "coming soon" placeholder built
+    # from data that already leaked the lab's name/description/image.
     if user.role is UserRole.admin:
         return entries
-    return [e for e in entries if e.deployment_status != "unavailable"]
+    return [e for e in entries if e.is_public and e.deployment_status != "unavailable"]
 
 
 @router.post("", response_model=LabOut, status_code=201)
@@ -82,6 +87,31 @@ def create_lab(payload: LabCreate, db: Session = Depends(get_db), _: User = Depe
     db.commit()
     db.refresh(lab)
     return _to_out(db, lab, 0)
+
+
+@router.patch("/{lab_id}/publish", response_model=LabOut)
+def publish_lab(
+    lab_id: int,
+    payload: LabPublishRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """Show or hide a lab in the student catalogue - independent of
+    whether it's bound to working hardware (see LabPublishRequest). The
+    deliberate, separate step for "this is ready to announce", as
+    opposed to "this happens to have a board attached right now"."""
+    lab = db.get(Lab, lab_id)
+    if lab is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab not found")
+    lab.is_public = payload.is_public
+    db.commit()
+
+    queue_count = db.scalar(
+        select(func.count(Reservation.id)).where(
+            Reservation.lab_id == lab_id, Reservation.status == ReservationStatus.pending
+        )
+    )
+    return _to_out(db, lab, queue_count or 0)
 
 
 @router.get("/{lab_id}/access", response_model=LabAccessOut)

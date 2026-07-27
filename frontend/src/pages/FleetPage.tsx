@@ -1038,13 +1038,14 @@ export default function FleetPage() {
                           <TableHead>Lab</TableHead>
                           <TableHead>Serving from</TableHead>
                           <TableHead>Served</TableHead>
+                          <TableHead>Published</TableHead>
                           <TableHead>State</TableHead>
                           <TableHead />
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {labs.length === 0 ? (
-                          <EmptyRow colSpan={5}>No labs in the catalogue.</EmptyRow>
+                          <EmptyRow colSpan={6}>No labs in the catalogue.</EmptyRow>
                         ) : (
                           labs.map((lab) => {
                             const dep = deployments.find((d) => d.lab_id === lab.id);
@@ -1069,6 +1070,28 @@ export default function FleetPage() {
                                   ) : (
                                     <Badge variant="outline">no</Badge>
                                   )}
+                                </TableCell>
+                                <TableCell>
+                                  <Button
+                                    size="sm"
+                                    variant={lab.is_public ? "default" : "outline"}
+                                    className={lab.is_public ? "bg-green-600 hover:bg-green-700 text-white text-xs px-2 py-0.5" : "text-xs px-2 py-0.5"}
+                                    disabled={busy === `pub-${lab.id}`}
+                                    onClick={async () => {
+                                      setBusy(`pub-${lab.id}`);
+                                      try {
+                                        await api.publishLab(lab.id, !lab.is_public);
+                                        showSuccess(lab.is_public ? `${lab.name} hidden from students` : `${lab.name} published to students`);
+                                        refresh();
+                                      } catch (err) {
+                                        showError(err instanceof api.ApiError ? err.message : "Failed to toggle visibility");
+                                      } finally {
+                                        setBusy(null);
+                                      }
+                                    }}
+                                  >
+                                    {lab.is_public ? "Public" : "Hidden"}
+                                  </Button>
                                 </TableCell>
                                 <TableCell>
                                   {!dep ? (

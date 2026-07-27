@@ -337,7 +337,9 @@ export default function DashboardPage() {
       </p>
 
       <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
-        {labs.map((lab) => {
+        {labs
+          .filter((lab) => lab.is_public && lab.deployment_status !== "unavailable")
+          .map((lab) => {
           const selectedMode = modeByLab[lab.id];
           return (
             <Card key={lab.id} className="flex flex-col overflow-hidden pt-0">
@@ -352,27 +354,25 @@ export default function DashboardPage() {
                 <h3 className="font-semibold text-white">{lab.name}</h3>
               </div>
               <CardContent className="flex flex-1 flex-col gap-4 pt-5">
-                {lab.is_public && (
-                  <div className="flex items-center justify-between gap-2">
-                    <p
-                      className={
-                        "text-sm font-medium " +
-                        (lab.next_available_at === null || new Date(lab.next_available_at).getTime() <= now
-                          ? "text-success"
-                          : "text-muted-foreground")
-                      }
-                    >
-                      {formatAvailability(lab.next_available_at, now)}
-                    </p>
-                    {lab.guide_url && (
-                      <Button size="sm" variant="outline" asChild>
-                        <a href={lab.guide_url} target="_blank" rel="noopener noreferrer">
-                          Go to Guide
-                        </a>
-                      </Button>
-                    )}
-                  </div>
-                )}
+                <div className="flex items-center justify-between gap-2">
+                  <p
+                    className={
+                      "text-sm font-medium " +
+                      (lab.next_available_at === null || new Date(lab.next_available_at).getTime() <= now
+                        ? "text-success"
+                        : "text-muted-foreground")
+                    }
+                  >
+                    {formatAvailability(lab.next_available_at, now)}
+                  </p>
+                  {lab.guide_url && (
+                    <Button size="sm" variant="outline" asChild>
+                      <a href={lab.guide_url} target="_blank" rel="noopener noreferrer">
+                        Go to Guide
+                      </a>
+                    </Button>
+                  )}
+                </div>
                 <p className="text-sm text-muted-foreground">{lab.description}</p>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -383,89 +383,77 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="mt-auto space-y-3">
-                  {lab.is_public ? (
-                    <>
-                      {/* Step 1: choose the mode. Step 2 (Access / Reserve)
-                          only appears once a mode is picked - see below. */}
-                      <div className="grid grid-cols-2 gap-2">
-                        <Button
-                          variant={selectedMode === "demo" ? "default" : "outline"}
-                          className={selectedMode === "demo" ? "bg-blue-600 hover:bg-blue-700" : ""}
-                          onClick={() => selectMode(lab.id, "demo")}
-                        >
-                          Access Demo
-                        </Button>
-                        <Button
-                          variant={selectedMode === "lab" ? "default" : "outline"}
-                          className={selectedMode === "lab" ? "bg-blue-600 hover:bg-blue-700" : ""}
-                          onClick={() => selectMode(lab.id, "lab")}
-                        >
-                          Access Lab
-                        </Button>
-                      </div>
-
-                      {selectedMode && (
-                        <div className="space-y-2 rounded-md border border-border p-3">
-                          <p className="text-xs text-muted-foreground">{MODE_BLURB[selectedMode]}</p>
-                          <Button
-                            className="w-full bg-blue-600 hover:bg-blue-700"
-                            disabled={busyLabId === lab.id}
-                            onClick={() => handleAccess(lab, selectedMode)}
-                          >
-                            Access
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            className="w-full"
-                            onClick={() =>
-                              setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
-                            }
-                          >
-                            Reserve for later
-                          </Button>
-
-                          {schedulingLabId === lab.id && (
-                            <form
-                              className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
-                              onSubmit={(e) => handleSchedule(e, lab.id, selectedMode)}
-                            >
-                              <div className="space-y-1.5">
-                                <Label htmlFor={`date-${lab.id}`}>Date</Label>
-                                <Input
-                                  id={`date-${lab.id}`}
-                                  type="date"
-                                  value={reservationDate}
-                                  onChange={(e) => setReservationDate(e.target.value)}
-                                  required
-                                />
-                              </div>
-                              <div className="space-y-1.5">
-                                <Label htmlFor={`time-${lab.id}`}>Time</Label>
-                                <Input
-                                  id={`time-${lab.id}`}
-                                  type="time"
-                                  value={reservationTime}
-                                  onChange={(e) => setReservationTime(e.target.value)}
-                                  required
-                                />
-                              </div>
-                              <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
-                                Confirm {selectedMode} reservation
-                              </Button>
-                            </form>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  ) : (
+                  {/* Step 1: choose the mode. Step 2 (Access / Reserve)
+                      only appears once a mode is picked - see below. */}
+                  <div className="grid grid-cols-2 gap-2">
                     <Button
-                      className="w-full"
-                      disabled
-                      title="This board isn't publicly available yet"
+                      variant={selectedMode === "demo" ? "default" : "outline"}
+                      className={selectedMode === "demo" ? "bg-blue-600 hover:bg-blue-700" : ""}
+                      onClick={() => selectMode(lab.id, "demo")}
                     >
-                      Coming soon
+                      Access Demo
                     </Button>
+                    <Button
+                      variant={selectedMode === "lab" ? "default" : "outline"}
+                      className={selectedMode === "lab" ? "bg-blue-600 hover:bg-blue-700" : ""}
+                      onClick={() => selectMode(lab.id, "lab")}
+                    >
+                      Access Lab
+                    </Button>
+                  </div>
+
+                  {selectedMode && (
+                    <div className="space-y-2 rounded-md border border-border p-3">
+                      <p className="text-xs text-muted-foreground">{MODE_BLURB[selectedMode]}</p>
+                      <Button
+                        className="w-full bg-blue-600 hover:bg-blue-700"
+                        disabled={busyLabId === lab.id}
+                        onClick={() => handleAccess(lab, selectedMode)}
+                      >
+                        Access
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="w-full"
+                        onClick={() =>
+                          setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
+                        }
+                      >
+                        Reserve for later
+                      </Button>
+
+                      {schedulingLabId === lab.id && (
+                        <form
+                          className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
+                          onSubmit={(e) => handleSchedule(e, lab.id, selectedMode)}
+                        >
+                          <div className="space-y-1.5">
+                            <Label htmlFor={`date-${lab.id}`}>Date</Label>
+                            <Input
+                              id={`date-${lab.id}`}
+                              type="date"
+                              value={reservationDate}
+                              onChange={(e) => setReservationDate(e.target.value)}
+                              required
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor={`time-${lab.id}`}>Time</Label>
+                            <Input
+                              id={`time-${lab.id}`}
+                              type="time"
+                              value={reservationTime}
+                              onChange={(e) => setReservationTime(e.target.value)}
+                              required
+                            />
+                          </div>
+                          <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
+                            Confirm {selectedMode} reservation
+                          </Button>
+                        </form>
+                      )}
+                    </div>
                   )}
                 </div>
 
