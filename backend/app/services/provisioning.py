@@ -355,6 +355,81 @@ def _lsusb_devices(out, pattern):
     return devs
 
 
+# --- Docker lab-container ports, for suggesting a Deployment's port ----
+#
+# A LabDeployment's port has to match whatever the shuttle's docker
+# actually published for that board's family - typing it by hand is
+# exactly how it drifts silently wrong (the Cyclone IV deployment once
+# pointed at the Cyclone V container's port this way, and both looked
+# identical in the admin form). Reading it straight from docker is the
+# one source that cannot lie about it.
+#
+# Container names are a convention of the shared hardware repo's
+# docker-compose.yml (fpga-lab-<cx|civ|cv|arty>), not something this
+# portal controls - if that convention ever changes, this suffix map is
+# the one place to update it.
+_FAMILY_BY_CONTAINER_SUFFIX = {
+    "cx": "cyclone_10",
+    "civ": "cyclone_iv",
+    "cv": "cyclone_v",
+    "arty": "zynq_7020",
+}
+
+_DOCKER_PORTS_SCRIPT = r"""
+python3 - <<'PYEOF'
+import json, re, subprocess
+
+FAMILY_BY_SUFFIX = %r
+
+def run(*args):
+    return subprocess.run(list(args), capture_output=True, text=True).stdout
+
+names = run("docker", "ps", "--format", "{{.Names}}").split()
+results = []
+for name in names:
+    m = re.match(r"^fpga-lab-(cx|civ|cv|arty)$", name)
+    if not m:
+        continue
+    family = FAMILY_BY_SUFFIX[m.group(1)]
+
+    port = None
+    # Bridge-mode containers (cx/civ/cv): `docker port` reports the
+    # published host port directly.
+    port_out = run("docker", "port", name)
+    pm = re.search(r"->(?:\[::\]|0\.0\.0\.0)?:?(\d+)", port_out)
+    if pm:
+        port = int(pm.group(1))
+    else:
+        # Host-network containers (arty) publish nothing - `docker port`
+        # is empty because there is no NAT to report. The real answer is
+        # whatever gunicorn was actually told to --bind to, which is the
+        # container's own launch command.
+        cmd_out = run("docker", "inspect", "--format", "{{json .Config.Cmd}}", name)
+        cm = re.search(r"0\.0\.0\.0:(\d+)", cmd_out)
+        if cm:
+            port = int(cm.group(1))
+
+    results.append({"container": name, "family": family, "port": port})
+
+print(json.dumps(results))
+PYEOF
+""" % (_FAMILY_BY_CONTAINER_SUFFIX,)
+
+
+def scan_docker_ports(host, user, password):
+    """Which lab containers are running on this shuttle, and on which
+    port - one entry per fpga-lab-<family> container docker actually has
+    up right now."""
+    rc, out, err = _ssh(host, user, password, _DOCKER_PORTS_SCRIPT)
+    if rc != 0 and not out.strip():
+        msg = (err or "docker port scan failed").strip().splitlines()
+        raise ProvisionError(msg[-1] if msg else "Could not scan docker containers on the shuttle")
+    try:
+        return json.loads(out.strip() or "[]")
+    except json.JSONDecodeError:
+        raise ProvisionError("Unexpected output scanning docker containers on the shuttle")
+
+
 def scan_hardware(host, user, password, kind):
     """List the devices of one `kind` currently present on the shuttle.
 

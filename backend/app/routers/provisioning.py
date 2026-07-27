@@ -21,6 +21,7 @@ from app.deps import require_admin
 from app.models import Shuttle
 from app.schemas import (
     DetectedDevices,
+    DockerPortOut,
     HardwareScan,
     InstallerUploaded,
     PiProvisionJobStarted,
@@ -192,6 +193,25 @@ def scan_hardware_endpoint(shuttle_id: int, payload: ScanHardwareRequest, db: Se
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No address to reach this shuttle over SSH.")
     try:
         return provisioning.scan_hardware(host, payload.ssh_user, payload.ssh_password, payload.kind)
+    except provisioning.ProvisionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+
+
+@router.post("/shuttles/{shuttle_id}/scan-docker-ports", response_model=list[DockerPortOut])
+def scan_docker_ports_endpoint(shuttle_id: int, payload: SshCredentials, db: Session = Depends(get_db)):
+    """Which lab containers docker actually has running on this shuttle,
+    and what port each published - what the Deployment form's "Detect"
+    button offers instead of a typed-by-hand port number, which is
+    exactly how one deployment once ended up pointed at the wrong
+    container (Cyclone IV's record held Cyclone V's port)."""
+    shuttle = db.get(Shuttle, shuttle_id)
+    if shuttle is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Shuttle not found")
+    host = (payload.ssh_host or shuttle.address or "").strip()
+    if not host:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No address to reach this shuttle over SSH.")
+    try:
+        return provisioning.scan_docker_ports(host, payload.ssh_user, payload.ssh_password)
     except provisioning.ProvisionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 

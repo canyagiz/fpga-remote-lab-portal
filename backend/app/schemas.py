@@ -888,6 +888,18 @@ class ScanHardwareRequest(SshCredentials):
     kind: str
 
 
+class DockerPortOut(BaseModel):
+    """One lab container docker actually has running on a shuttle right
+    now, and the port it published - or, for a host-network container,
+    the port its own launch command bound to. What a Deployment's `port`
+    should be copied from, rather than typed by hand and left to drift
+    silently wrong."""
+
+    container: str
+    family: str
+    port: int | None
+
+
 # ---- Pi companion provisioning (setup wizard) -------------------------
 
 

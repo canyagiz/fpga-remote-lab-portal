@@ -411,6 +411,15 @@ export interface SshCredentials {
   ssh_host?: string | null;
 }
 
+/** One lab container docker actually has running on a shuttle, and the
+ *  port it published - what a Deployment's port field should be copied
+ *  from instead of typed by hand. */
+export interface DockerPort {
+  container: string;
+  family: string;
+  port: number | null;
+}
+
 export interface SshCheckResult {
   ok: boolean;
   message: string;

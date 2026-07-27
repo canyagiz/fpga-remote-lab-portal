@@ -1600,6 +1600,40 @@ function DeploymentForm({
   const [boardId, setBoardId] = useState("");
   const [port, setPort] = useState("");
   const [saving, setSaving] = useState(false);
+  const [sshUser, setSshUser] = useState("root");
+  const [sshPassword, setSshPassword] = useState("");
+  const [detecting, setDetecting] = useState(false);
+  const [detectNote, setDetectNote] = useState<string | null>(null);
+
+  const selectedBoard = boards.find((b) => b.id === Number(boardId)) ?? null;
+
+  async function handleDetectPort() {
+    if (!selectedBoard || selectedBoard.shuttle_id == null) {
+      setDetectNote("This board isn't currently reported by any shuttle, so there's nothing to ask.");
+      return;
+    }
+    setDetecting(true);
+    setDetectNote(null);
+    try {
+      const found = await api.scanDockerPorts(selectedBoard.shuttle_id, {
+        ssh_user: sshUser,
+        ssh_password: sshPassword,
+      });
+      const match = found.find((f) => f.family === selectedBoard.family && f.port != null);
+      if (!match) {
+        setDetectNote(
+          `No running fpga-lab-${familyLabel(selectedBoard.family)} container found on ${selectedBoard.shuttle_name} - is it up?`,
+        );
+      } else {
+        setPort(String(match.port));
+        setDetectNote(`${match.container} → port ${match.port}, copied in below.`);
+      }
+    } catch (err) {
+      setDetectNote(err instanceof api.ApiError ? err.message : "Could not reach that shuttle over SSH");
+    } finally {
+      setDetecting(false);
+    }
+  }
 
   if (available.length === 0 || templates.length === 0 || boards.length === 0) {
     return (
@@ -1684,6 +1718,34 @@ function DeploymentForm({
           Bind
         </Button>
       </div>
+
+      {selectedBoard && (
+        <div className="flex flex-wrap items-end gap-2 sm:col-span-4">
+          <p className="w-full text-xs text-muted-foreground">
+            Reads the port straight from docker on {selectedBoard.shuttle_name ?? "the board's shuttle"} instead
+            of typing it - a typo here is exactly how a deployment once ended up pointed at a different lab's
+            container.
+          </p>
+          <div>
+            <Label htmlFor="dep-ssh-user">SSH user</Label>
+            <Input id="dep-ssh-user" value={sshUser} onChange={(e) => setSshUser(e.target.value)} className="h-8 w-28" />
+          </div>
+          <div>
+            <Label htmlFor="dep-ssh-password">SSH password</Label>
+            <Input
+              id="dep-ssh-password"
+              type="password"
+              value={sshPassword}
+              onChange={(e) => setSshPassword(e.target.value)}
+              className="h-8 w-40"
+            />
+          </div>
+          <Button type="button" size="sm" variant="secondary" disabled={detecting || !sshPassword} onClick={handleDetectPort}>
+            {detecting ? "Detecting…" : "Detect from Docker"}
+          </Button>
+          {detectNote && <span className="text-xs text-muted-foreground">{detectNote}</span>}
+        </div>
+      )}
     </form>
   );
 }

@@ -5,6 +5,7 @@ import {
   Device,
   GapReport,
   DetectedDevices,
+  DockerPort,
   HardwareScan,
   InstallerUploaded,
   PiProvisionJobStarted,
@@ -347,6 +348,9 @@ export const detectDevices = (id: number, creds: SshCredentials) =>
 
 export const scanHardware = (id: number, body: SshCredentials & { kind: string }) =>
   post<HardwareScan>(`/api/admin/fleet/shuttles/${id}/scan-hardware`, body);
+
+export const scanDockerPorts = (id: number, creds: SshCredentials) =>
+  post<DockerPort[]>(`/api/admin/fleet/shuttles/${id}/scan-docker-ports`, creds);
 
 export const provisionPi = (data: PiProvisionRequest) =>
   post<PiProvisionJobStarted>("/api/admin/fleet/pi/provision", data);
