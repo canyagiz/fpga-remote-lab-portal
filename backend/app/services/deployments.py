@@ -44,16 +44,28 @@ class Resolved:
 
 
 def _shuttle_holding(db: Session, board: Board) -> Shuttle | None:
-    """Which machine currently reports this board's programmer."""
-    return db.scalar(
+    """Which machine currently reports this board's programmer.
+
+    Pin-aware, same as matching.py's build_inventory()/_board_out(): once
+    a board is pinned to resolve a serial collision, only that shuttle
+    (and port, if one was needed) counts. Without this, a board pinned to
+    resolve a collision could still resolve to whichever OTHER shuttle
+    happens to share its serial - the exact ambiguity the pin exists to
+    remove, just reached through a different query.
+    """
+    query = (
         select(Shuttle)
         .join(Device, Device.shuttle_id == Shuttle.id)
         .where(
             Device.usb_serial == board.programmer_serial,
             Device.is_present.is_(True),
         )
-        .limit(1)
     )
+    if board.pinned_shuttle_id is not None:
+        query = query.where(Shuttle.id == board.pinned_shuttle_id)
+        if board.pinned_sysfs_path:
+            query = query.where(Device.sysfs_path == board.pinned_sysfs_path)
+    return db.scalar(query.limit(1))
 
 
 def resolve(db: Session, lab: Lab) -> Resolved | None:
