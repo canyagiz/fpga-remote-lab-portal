@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Board, Device, FpgaFamily, LabTemplate, Shuttle
@@ -113,6 +113,76 @@ class GapReport:
         return sum(1 for r in self.results if r.status is not req.RequirementStatus.satisfied)
 
 
+@dataclass
+class SerialCollision:
+    """The same USB identity, reported live by more than one device at once.
+
+    Not a bug in this software - it means two physical units share a
+    serial number that was supposed to be unique (a known defect in
+    cheap USB-Blaster clones, whose EEPROM serial is a factory default
+    rather than burned in per unit). `devices` holds every currently
+    present Device row that reported it, so a human can resolve the
+    ambiguity by unplugging one and watching which row disappears - see
+    routers/inventory.py's collision endpoints.
+    """
+
+    kind: str
+    usb_serial: str
+    devices: list[Device]
+
+
+def find_collisions(db: Session) -> list[SerialCollision]:
+    """Live identity collisions still needing a human's attention.
+
+    Excludes ones every occurrence of which is already pinned - once a
+    human has told each colliding device which board it is (by shuttle
+    and, if needed, port), build_inventory() already resolves it
+    correctly, and surfacing it here forever would leave an admin
+    unable to tell a real, unresolved collision from one already fixed.
+    """
+    devices = db.scalars(
+        select(Device).where(Device.is_present.is_(True), Device.usb_serial.isnot(None))
+    ).all()
+    by_identity: dict[tuple[str, str], list[Device]] = {}
+    for d in devices:
+        by_identity.setdefault((d.kind, d.usb_serial), []).append(d)
+
+    colliding = {
+        (kind, serial): ds for (kind, serial), ds in by_identity.items() if len(ds) > 1
+    }
+    serials = {serial for (_, serial) in colliding}
+    pins_by_serial: dict[str, list[Board]] = {}
+    if serials:
+        for b in db.scalars(select(Board).where(Board.programmer_serial.in_(serials))):
+            if b.pinned_shuttle_id is not None:
+                pins_by_serial.setdefault(b.programmer_serial, []).append(b)
+
+    def _covered(serial: str, device: Device) -> bool:
+        # Mirrors build_inventory()'s own pin match: shuttle must agree,
+        # and port only has to agree when a pin bothered to record one -
+        # cross-shuttle collisions are fully resolved by shuttle alone.
+        return any(
+            pin.pinned_shuttle_id == device.shuttle_id
+            and (pin.pinned_sysfs_path is None or pin.pinned_sysfs_path == device.sysfs_path)
+            for pin in pins_by_serial.get(serial, [])
+        )
+
+    return [
+        SerialCollision(kind=kind, usb_serial=serial, devices=ds)
+        for (kind, serial), ds in colliding.items()
+        if not all(_covered(serial, d) for d in ds)
+    ]
+
+
+def _serial_is_live_colliding(db: Session, serial: str) -> bool:
+    count = db.scalar(
+        select(func.count(Device.id)).where(
+            Device.usb_serial == serial, Device.is_present.is_(True)
+        )
+    )
+    return (count or 0) > 1
+
+
 def shuttle_status_is_offline(db: Session, shuttle: Shuttle) -> bool:
     """Has this node gone quiet?
 
@@ -134,12 +204,33 @@ def build_inventory(db: Session, shuttle: Shuttle) -> ShuttleInventory:
             )
         )
     )
-    serials = {d.usb_serial for d in devices if d.usb_serial}
-    boards = (
-        list(db.scalars(select(Board).where(Board.programmer_serial.in_(serials))))
-        if serials
-        else []
-    )
+    device_by_serial = {d.usb_serial: d for d in devices if d.usb_serial}
+    serials = set(device_by_serial)
+
+    boards: list[Board] = []
+    if serials:
+        for board in db.scalars(select(Board).where(Board.programmer_serial.in_(serials))):
+            if board.pinned_shuttle_id is not None:
+                # Pinned: trust only the exact shuttle (and port, if that
+                # was needed to separate two colliding units on the same
+                # shuttle) a human confirmed - never wherever else the
+                # same serial happens to show up.
+                if board.pinned_shuttle_id != shuttle.id:
+                    continue
+                if board.pinned_sysfs_path:
+                    device = device_by_serial.get(board.programmer_serial)
+                    if device is None or device.sysfs_path != board.pinned_sysfs_path:
+                        continue
+            elif _serial_is_live_colliding(db, board.programmer_serial):
+                # Unresolved collision: more than one live device claims
+                # this serial right now, and nothing has pinned this
+                # board to a specific one yet. Reporting it "attached"
+                # here would just be a guess dressed up as a fact -
+                # refuse to resolve it until a human breaks the tie (see
+                # find_collisions / the pin endpoint).
+                continue
+            boards.append(board)
+
     return ShuttleInventory(shuttle=shuttle, devices=devices, boards=boards)
 
 

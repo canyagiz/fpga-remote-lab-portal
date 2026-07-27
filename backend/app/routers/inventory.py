@@ -40,10 +40,12 @@ from app.schemas import (
     AgentReportAccepted,
     BoardCreate,
     BoardOut,
+    BoardPinRequest,
     BoardUpdate,
     CreateShuttleRequest,
     DeploymentCreate,
     DeploymentOut,
+    DeviceOccurrenceOut,
     DiscoveredHostOut,
     DeviceOut,
     GapReportOut,
@@ -52,6 +54,7 @@ from app.schemas import (
     MessageOut,
     RequirementResultOut,
     ScanResultOut,
+    SerialCollisionOut,
     ShuttleAddressUpdate,
     ShuttleEnrolled,
     ShuttleOut,
@@ -252,6 +255,59 @@ def list_devices(
     return list(db.scalars(query))
 
 
+@admin_router.get("/devices/by-serial", response_model=list[DeviceOut])
+def devices_by_serial(
+    kind: str,
+    usb_serial: str,
+    include_absent: bool = False,
+    db: Session = Depends(get_db),
+):
+    """Every device currently claiming one USB identity.
+
+    What the collision-resolution ceremony polls: called once for a
+    baseline, then again after a human unplugs one physical unit, so the
+    row that disappeared identifies which shuttle it was on.
+    """
+    query = select(Device).where(Device.kind == kind, Device.usb_serial == usb_serial).order_by(
+        Device.shuttle_id
+    )
+    if not include_absent:
+        query = query.where(Device.is_present.is_(True))
+    return list(db.scalars(query))
+
+
+@admin_router.get("/collisions", response_model=list[SerialCollisionOut])
+def list_collisions(db: Session = Depends(get_db)):
+    """USB identities currently claimed by more than one live device.
+
+    Almost always a non-unique factory serial on a cheap USB-Blaster
+    clone rather than a real conflict - see services/matching.py's
+    SerialCollision docstring. Each one blocks build_inventory() from
+    resolving the affected Board anywhere until a human breaks the tie
+    with the pin endpoint below.
+    """
+    shuttles = {s.id: s.name for s in db.scalars(select(Shuttle))}
+    return [
+        SerialCollisionOut(
+            kind=c.kind,
+            usb_serial=c.usb_serial,
+            occurrences=[
+                DeviceOccurrenceOut(
+                    device_id=d.id,
+                    shuttle_id=d.shuttle_id,
+                    shuttle_name=shuttles.get(d.shuttle_id, "?"),
+                    sysfs_path=d.sysfs_path,
+                    product=d.product,
+                    manufacturer=d.manufacturer,
+                    first_seen_at=d.first_seen_at,
+                )
+                for d in c.devices
+            ],
+        )
+        for c in matching.find_collisions(db)
+    ]
+
+
 # ---- Boards ----------------------------------------------------------
 #
 # A board is the human half of the model: discovery finds a cable, a
@@ -262,16 +318,24 @@ def list_devices(
 
 def _board_out(db: Session, board: Board) -> BoardOut:
     # Resolved live rather than stored: the board is wherever its
-    # programmer is currently being reported from.
-    row = db.execute(
+    # programmer is currently being reported from. Once pinned (see
+    # BoardPinRequest), resolution trusts only that shuttle/port - the
+    # same rule build_inventory() applies - instead of "whichever shuttle
+    # happens to report this serial", which is exactly the ambiguity a
+    # pin exists to remove.
+    query = (
         select(Shuttle.id, Shuttle.name)
         .join(Device, Device.shuttle_id == Shuttle.id)
         .where(
             Device.usb_serial == board.programmer_serial,
             Device.is_present.is_(True),
         )
-        .limit(1)
-    ).first()
+    )
+    if board.pinned_shuttle_id is not None:
+        query = query.where(Shuttle.id == board.pinned_shuttle_id)
+        if board.pinned_sysfs_path:
+            query = query.where(Device.sysfs_path == board.pinned_sysfs_path)
+    row = db.execute(query.limit(1)).first()
     return BoardOut(
         id=board.id,
         label=board.label,
@@ -282,6 +346,8 @@ def _board_out(db: Session, board: Board) -> BoardOut:
         gpio_endpoint=board.gpio_endpoint,
         notes=board.notes,
         created_at=board.created_at,
+        pinned_shuttle_id=board.pinned_shuttle_id,
+        pinned_sysfs_path=board.pinned_sysfs_path,
         shuttle_id=row[0] if row else None,
         shuttle_name=row[1] if row else None,
     )
@@ -373,6 +439,26 @@ def register_board(
             ),
         )
 
+    # The DB's unique index now allows a second board on the same serial
+    # once pinned (that is exactly what resolving a collision needs) -
+    # so the ordinary, unpinned path has to refuse the duplicate here
+    # instead, to keep today's behaviour for the common case where the
+    # serial really is unique.
+    if payload.pinned_shuttle_id is None:
+        already = db.scalar(
+            select(Board.id).where(Board.programmer_serial == payload.programmer_serial).limit(1)
+        )
+        if already is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "That programmer serial is already registered to a board. If this is "
+                    "a serial collision (the same clone hardware reporting an identical, "
+                    "non-unique ID on two different boards), resolve it from the "
+                    "collision banner instead of registering here."
+                ),
+            )
+
     _validate_gpio_reachable(payload.gpio_endpoint)
 
     board = Board(
@@ -384,6 +470,8 @@ def register_board(
         gpio_endpoint=payload.gpio_endpoint,
         notes=payload.notes,
         registered_by_user_id=admin.id,
+        pinned_shuttle_id=payload.pinned_shuttle_id,
+        pinned_sysfs_path=payload.pinned_sysfs_path,
     )
     db.add(board)
     try:
@@ -393,6 +481,40 @@ def register_board(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="That label, or that programmer serial, is already registered to a board",
+        )
+    db.refresh(board)
+    return _board_out(db, board)
+
+
+@admin_router.post("/boards/{board_id}/pin", response_model=BoardOut)
+def pin_board(board_id: int, payload: BoardPinRequest, db: Session = Depends(get_db)):
+    """Record a human's resolution of a serial collision.
+
+    Called once per board, once per collision, as an admin unplugs
+    devices one at a time and watches which shuttle's report disappears
+    (see GET .../devices/by-serial). Sending shuttle_id=None-equivalent
+    is not offered here - to unpin, PATCH the board directly via
+    BoardUpdate would need the same fields; this endpoint only ever
+    narrows the match, since widening it back to "trust any shuttle
+    reporting this serial" while a real collision is still live would
+    reintroduce the exact ambiguity this exists to remove.
+    """
+    board = db.get(Board, board_id)
+    if board is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Board not found")
+    shuttle = db.get(Shuttle, payload.shuttle_id)
+    if shuttle is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Shuttle not found")
+
+    board.pinned_shuttle_id = payload.shuttle_id
+    board.pinned_sysfs_path = payload.sysfs_path
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another board is already pinned to that exact shuttle and port",
         )
     db.refresh(board)
     return _board_out(db, board)

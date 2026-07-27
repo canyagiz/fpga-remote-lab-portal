@@ -20,6 +20,7 @@ import {
   ProvisionRequest,
   RequirementResult,
   ScanResult,
+  SerialCollision,
   Shuttle,
   UnclaimedDevice,
 } from "../api/types";
@@ -28,6 +29,7 @@ import { HardwareDetector } from "../components/HardwareDetector";
 import { FoundNetworkDevice, NetworkDeviceDetector } from "../components/NetworkDeviceDetector";
 import { PiProvisionDialog } from "../components/PiProvisionDialog";
 import { GapFix, GapFixDialog } from "../components/GapFixDialog";
+import { CollisionResolveDialog } from "../components/CollisionResolveDialog";
 
 const FAMILIES = [
   { value: "cyclone_iv", label: "Cyclone IV" },
@@ -95,6 +97,7 @@ export default function FleetPage() {
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [unused, setUnused] = useState<Device[]>([]);
   const [labs, setLabs] = useState<Lab[]>([]);
+  const [collisions, setCollisions] = useState<SerialCollision[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -120,6 +123,7 @@ export default function FleetPage() {
   // Which board/shuttle a network-backed endpoint is being set for.
   const [gpioBoard, setGpioBoard] = useState<Board | null>(null);
   const [gapFix, setGapFix] = useState<GapFix | null>(null);
+  const [resolvingCollision, setResolvingCollision] = useState<SerialCollision | null>(null);
   const [addressShuttle, setAddressShuttle] = useState<Shuttle | null>(null);
   const [provTarget, setProvTarget] = useState<Shuttle | null>(null);
   const [lastRefresh, setLastRefresh] = useState<string | null>(null);
@@ -128,7 +132,7 @@ export default function FleetPage() {
   async function refresh() {
     setRefreshing(true);
     try {
-      const [s, d, u, b, t, g, dep, un, l] = await Promise.all([
+      const [s, d, u, b, t, g, dep, un, l, col] = await Promise.all([
         api.getShuttles(),
         api.getFleetDevices(),
         api.getUnclaimedDevices(),
@@ -138,6 +142,7 @@ export default function FleetPage() {
         api.getDeployments(),
         api.getUnusedDevices(),
         api.getLabs(),
+        api.getCollisions(),
       ]);
       setShuttles(s);
       setDevices(d);
@@ -148,6 +153,7 @@ export default function FleetPage() {
       setDeployments(dep);
       setUnused(un);
       setLabs(l);
+      setCollisions(col);
       setLastRefresh(new Date().toISOString());
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to load fleet data");
@@ -470,7 +476,7 @@ export default function FleetPage() {
   const NAV: { id: Section; label: string; badge?: number; alert?: boolean }[] = [
     { id: "overview", label: "Overview", badge: attention.length || undefined, alert: attention.length > 0 },
     { id: "shuttles", label: "Shuttles", badge: shuttles.length || undefined, alert: unclaimed.length > 0 },
-    { id: "boards", label: "Boards", badge: boards.length || undefined },
+    { id: "boards", label: "Boards", badge: boards.length || undefined, alert: collisions.length > 0 },
     { id: "labs", label: "Labs", badge: templates.length || undefined, alert: blockedGaps.length > 0 },
     { id: "deployments", label: "Deployments", badge: deployments.length || undefined, alert: withdrawn.length > 0 },
     { id: "discovery", label: "Discovery" },
@@ -496,6 +502,28 @@ export default function FleetPage() {
           </Button>
         </div>
       </div>
+
+      {collisions.length > 0 && (
+        <div className="mt-4 space-y-2">
+          {collisions.map((c) => (
+            <div
+              key={`${c.kind}-${c.usb_serial}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-2.5 text-sm"
+            >
+              <span>
+                <span className="font-medium">USB kimlik çakışması:</span>{" "}
+                <span className="font-mono text-xs">{c.usb_serial}</span> şu anda{" "}
+                {c.occurrences.length} farklı yerde aktif görünüyor (
+                {c.occurrences.map((o) => o.shuttle_name).join(", ")}). Sistem bunları birbirinden
+                ayırt edemiyor.
+              </span>
+              <Button size="sm" variant="destructive" onClick={() => setResolvingCollision(c)}>
+                Çöz
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="mt-6 flex flex-col gap-6 md:flex-row">
         {/* Sidebar */}
@@ -1192,6 +1220,13 @@ export default function FleetPage() {
       />
       <TokenDialog issued={issuedToken} onClose={() => setIssuedToken(null)} />
       <GapFixDialog gap={gapFix} onClose={() => setGapFix(null)} onDone={refresh} />
+      <CollisionResolveDialog
+        collision={resolvingCollision}
+        boards={boards}
+        families={FAMILIES}
+        onClose={() => setResolvingCollision(null)}
+        onDone={refresh}
+      />
       <PickerDialog
         open={gpioBoard !== null}
         title={gpioBoard ? `GPIO controller for ${gpioBoard.label}` : ""}
