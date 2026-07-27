@@ -185,8 +185,13 @@ export const setShuttleAddress = (id: number, address: string) =>
 export const deleteShuttle = (id: number) =>
   del<MessageResponse>(`/api/admin/fleet/shuttles/${id}`);
 
-export const getFleetDevices = (includeAbsent = false) =>
-  get<Device[]>(`/api/admin/fleet/devices${includeAbsent ? "?include_absent=true" : ""}`);
+export const getFleetDevices = (opts: { includeAbsent?: boolean; shuttleId?: number } = {}) => {
+  const params = new URLSearchParams();
+  if (opts.includeAbsent) params.set("include_absent", "true");
+  if (opts.shuttleId !== undefined) params.set("shuttle_id", String(opts.shuttleId));
+  const qs = params.toString();
+  return get<Device[]>(`/api/admin/fleet/devices${qs ? `?${qs}` : ""}`);
+};
 export const getUnclaimedDevices = () =>
   get<UnclaimedDevice[]>("/api/admin/fleet/boards/unclaimed");
 

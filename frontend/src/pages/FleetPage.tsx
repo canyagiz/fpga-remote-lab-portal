@@ -18,6 +18,7 @@ import {
   LabTemplate,
   ProvisionJobStatus,
   ProvisionRequest,
+  RequirementResult,
   ScanResult,
   Shuttle,
   UnclaimedDevice,
@@ -26,6 +27,7 @@ import { useToast } from "../context/ToastContext";
 import { HardwareDetector } from "../components/HardwareDetector";
 import { FoundNetworkDevice, NetworkDeviceDetector } from "../components/NetworkDeviceDetector";
 import { PiProvisionDialog } from "../components/PiProvisionDialog";
+import { GapFix, GapFixDialog } from "../components/GapFixDialog";
 
 const FAMILIES = [
   { value: "cyclone_iv", label: "Cyclone IV" },
@@ -117,6 +119,7 @@ export default function FleetPage() {
   const [newShuttleName, setNewShuttleName] = useState("");
   // Which board/shuttle a network-backed endpoint is being set for.
   const [gpioBoard, setGpioBoard] = useState<Board | null>(null);
+  const [gapFix, setGapFix] = useState<GapFix | null>(null);
   const [addressShuttle, setAddressShuttle] = useState<Shuttle | null>(null);
   const [provTarget, setProvTarget] = useState<Shuttle | null>(null);
   const [lastRefresh, setLastRefresh] = useState<string | null>(null);
@@ -258,6 +261,57 @@ export default function FleetPage() {
   function handleSetGpio(board: Board) {
     setGpioBoard(board);
     if (!scan && !scanning) void handleScan();
+  }
+
+  // Routes a non-satisfied gap-report result to whichever fix it
+  // actually needs. gpio has its own network-endpoint picker already
+  // (Discovery, not the device inventory) - reused directly rather than
+  // duplicated here, but only when a board already exists to set it on;
+  // "no board of this family yet" is the same root cause as an "fpga"
+  // gap regardless of which result surfaced it, so both fall through to
+  // registering one.
+  function openGapFix(g: GapReport, r: RequirementResult) {
+    if (r.status === "satisfied") return;
+    const board = g.board_id != null ? boards.find((b) => b.id === g.board_id) ?? null : null;
+
+    if (r.type === "gpio" && board) {
+      handleSetGpio(board);
+      return;
+    }
+    if (r.type === "video_capture" && board) {
+      setGapFix({
+        shuttleId: g.shuttle_id,
+        shuttleName: g.shuttle_name,
+        type: "video_capture",
+        message: r.message,
+        boardId: board.id,
+        boardLabel: board.label,
+        family: g.family,
+      });
+      return;
+    }
+    if (r.type === "programmer") {
+      setGapFix({
+        shuttleId: g.shuttle_id,
+        shuttleName: g.shuttle_name,
+        type: "programmer",
+        message: r.message,
+        boardId: null,
+        boardLabel: null,
+        family: g.family,
+      });
+      return;
+    }
+    // "fpga" missing, or gpio/video_capture with no board resolved yet.
+    setGapFix({
+      shuttleId: g.shuttle_id,
+      shuttleName: g.shuttle_name,
+      type: "fpga",
+      message: r.message,
+      boardId: null,
+      boardLabel: null,
+      family: g.family,
+    });
   }
 
   async function saveGpio(board: Board, endpoint: string) {
@@ -918,6 +972,11 @@ export default function FleetPage() {
                                 <span className={r.status === "satisfied" ? "text-muted-foreground" : "text-foreground"}>
                                   {r.message}
                                 </span>
+                                {r.status !== "satisfied" && (
+                                  <Button size="sm" variant="secondary" className="ml-auto" onClick={() => openGapFix(g, r)}>
+                                    Fix
+                                  </Button>
+                                )}
                               </li>
                             ))}
                           </ul>
@@ -1132,6 +1191,7 @@ export default function FleetPage() {
         onDone={refresh}
       />
       <TokenDialog issued={issuedToken} onClose={() => setIssuedToken(null)} />
+      <GapFixDialog gap={gapFix} onClose={() => setGapFix(null)} onDone={refresh} />
       <PickerDialog
         open={gpioBoard !== null}
         title={gpioBoard ? `GPIO controller for ${gpioBoard.label}` : ""}

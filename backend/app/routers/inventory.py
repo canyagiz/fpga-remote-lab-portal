@@ -541,6 +541,8 @@ def _gap_out(report: matching.GapReport) -> GapReportOut:
             RequirementResultOut(type=r.type, status=r.status.value, message=r.message)
             for r in report.results
         ],
+        board_id=report.board_id,
+        family=report.family,
     )
 
 

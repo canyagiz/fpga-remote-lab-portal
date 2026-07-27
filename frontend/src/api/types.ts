@@ -285,6 +285,13 @@ export interface GapReport {
   deployable: boolean;
   missing_count: number;
   results: RequirementResult[];
+  // Which board the per-board results (video_capture, gpio) were
+  // checked against - null if the template names no family, or if it
+  // names one this shuttle has no board of yet (the "fpga: missing"
+  // case - nothing existing to fix a field on, only a new board to
+  // register).
+  board_id: number | null;
+  family: string | null;
 }
 
 export interface Deployment {

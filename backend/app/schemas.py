@@ -601,6 +601,12 @@ class GapReportOut(BaseModel):
     deployable: bool
     missing_count: int
     results: list[RequirementResultOut]
+    # Which board the per-board results (video_capture, gpio) were
+    # checked against - None if the template names no family, or if it
+    # names one this shuttle has no board of yet (the "fpga: missing"
+    # case, where there is nothing existing to fix a field on).
+    board_id: int | None = None
+    family: str | None = None
 
 
 class DeploymentCreate(BaseModel):

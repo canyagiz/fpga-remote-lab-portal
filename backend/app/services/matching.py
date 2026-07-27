@@ -87,6 +87,18 @@ class GapReport:
     template_id: int
     template_name: str
     results: list[req.RequirementResult]
+    # Which board every per-board requirement in `results` was resolved
+    # against (video_capture, gpio) - one value for the whole report,
+    # not per-result, because `evaluate` resolves it once and every
+    # requirement checks against that same board. None when the template
+    # names no family (a whole-shuttle question) OR when it names one
+    # this shuttle has no board of yet - the latter is exactly the case
+    # a "fpga: missing" result needs the UI to offer registering a new
+    # board for, rather than fixing a field on one that doesn't exist.
+    board_id: int | None = None
+    # The family the template asked for, so the UI can pre-fill a
+    # "register a board" fix without re-deriving it from prose.
+    family: str | None = None
 
     @property
     def deployable(self) -> bool:
@@ -158,6 +170,8 @@ def evaluate(template: LabTemplate, inventory: ShuttleInventory) -> GapReport:
         template_id=template.id,
         template_name=template.name,
         results=[requirement.check(scoped) for requirement in parsed],
+        board_id=subject.id if subject else None,
+        family=family.value if family else None,
     )
 
 
