@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import * as api from "../api/client";
 import { AccessType, Lab, LabStatus, Reservation, ReservationStatus } from "../api/types";
 import { useAuth } from "../context/AuthContext";
@@ -83,6 +84,12 @@ const MODE_BLURB: Record<AccessType, string> = {
 
 export default function DashboardPage() {
   const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
+  // Admins default to seeing every deployed board here, published or not -
+  // that's what makes this page useful for verifying/debugging a board
+  // right after binding it, before flipping it public. The switch lets
+  // them preview exactly what a student would see instead.
+  const [viewAsStudent, setViewAsStudent] = useState(false);
   const { showError } = useToast();
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -329,7 +336,15 @@ export default function DashboardPage() {
         </ul>
       )}
 
-      <h2 className="mt-10 mb-1 text-lg font-semibold">Boards</h2>
+      <div className="mt-10 mb-1 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">Boards</h2>
+        {isAdmin && (
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            View as student
+            <Switch checked={viewAsStudent} onCheckedChange={setViewAsStudent} />
+          </label>
+        )}
+      </div>
       <p className="mb-3 text-sm text-muted-foreground">
         Pick a board, then choose <span className="font-medium">Demo</span> to run the built-in
         experiments or <span className="font-medium">Lab</span> to program your own bitstream. You
@@ -338,7 +353,11 @@ export default function DashboardPage() {
 
       <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
         {labs
-          .filter((lab) => lab.is_public && lab.deployment_status !== "unavailable")
+          .filter((lab) =>
+            isAdmin && !viewAsStudent
+              ? lab.deployment_status !== "unavailable"
+              : lab.is_public && lab.deployment_status !== "unavailable"
+          )
           .map((lab) => {
           const selectedMode = modeByLab[lab.id];
           return (
@@ -377,6 +396,7 @@ export default function DashboardPage() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={labStatusVariant[lab.status]}>{lab.status}</Badge>
+                  {isAdmin && !lab.is_public && <Badge variant="outline">Hidden from students</Badge>}
                   {lab.queue_count > 0 && (
                     <span className="text-sm text-muted-foreground">{lab.queue_count} in queue</span>
                   )}
