@@ -93,5 +93,24 @@ class Settings(BaseSettings):
     # static labs.yaml address (the original additive behaviour).
     require_deployment_for_access: bool = True
 
+    # Where bitstreams uploaded in lab mode are kept (see
+    # services/bitstreams.py). Relative paths resolve against the backend
+    # working directory, the same convention as the sqlite fallback above.
+    # Sized for reality: a few thousand .sof files at a few MB each.
+    bitstream_archive_dir: str = "./bitstream_archive"
+    # Refuse to buffer anything larger than this while proxying an upload.
+    # The hardware containers enforce their own, tighter limits (8 MB for
+    # Quartus .sof, 16 MB for the Arty .bit); this one only exists so a
+    # bogus multi-gigabyte POST cannot exhaust this process's memory
+    # before it ever reaches them.
+    bitstream_max_upload_bytes: int = 32 * 1024 * 1024
+
+    # Offline IP-to-country table behind the dashboard map (see
+    # services/geoip.py and deploy/fetch_geoip_db.py). Absent by default -
+    # the map then simply reports that no database is installed, rather
+    # than the app refusing to start or, worse, silently calling out to a
+    # geolocation API with real users' addresses.
+    geoip_country_db: str = "./data/dbip-country-lite.csv.gz"
+
 
 settings = Settings()

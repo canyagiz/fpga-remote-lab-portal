@@ -283,6 +283,7 @@ def test_registration_username_is_case_insensitively_unique(client):
             "username": "Alice",
             "email": "someone-else@example.com",
             "password": "Password123",
+            "full_name": "Someone Else",
             "captcha_answer": answer,
             "csrf_token": csrf,
             "website": "",
@@ -304,6 +305,7 @@ def test_registration_email_is_case_insensitively_unique(client):
             "username": "someone_else",
             "email": "Alice@Example.com",
             "password": "Password123",
+            "full_name": "Someone Else",
             "captcha_answer": answer,
             "csrf_token": csrf,
             "website": "",
@@ -369,6 +371,38 @@ def test_registration_rejects_a_password_without_a_digit(client):
         },
     )
     assert response.status_code == 422
+
+
+def test_registration_rejects_a_blank_full_name(client):
+    csrf = client.get("/api/auth/csrf-token").json()["token"]
+    client.get("/api/auth/captcha")
+    answer = captcha_target_x(client)
+
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "username": "bob",
+            "email": "bob@example.com",
+            "password": "Password123",
+            "full_name": "   ",
+            "captcha_answer": answer,
+            "csrf_token": csrf,
+            "website": "",
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_full_name_is_set_at_registration_and_returned_by_me(client):
+    """full_name lives on the separate UserProfile row (not a User
+    column), so this also covers /me actually joining it in rather than
+    just falling out of a bare `return user`."""
+    register(client, "alice", "alice@example.com", full_name="Alice Example")
+    login(client, "alice")
+
+    response = client.get("/api/auth/me")
+    assert response.status_code == 200
+    assert response.json()["full_name"] == "Alice Example"
 
 
 def test_create_lab_requires_admin_role_enforced_server_side(client):

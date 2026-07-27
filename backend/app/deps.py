@@ -40,3 +40,18 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     if user.role != UserRole.admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
     return user
+
+
+def require_instructor(user: User = Depends(get_current_user)) -> User:
+    """Instructor *or* admin.
+
+    Every instructor endpoint additionally narrows its data to the groups
+    this user teaches (see services/groups.py::visible_user_ids) - this
+    dependency only gates the door. An admin passing through gets the
+    unrestricted view, which is why the check is not `== instructor`.
+    """
+    if user.role not in (UserRole.instructor, UserRole.admin):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Instructor privileges required"
+        )
+    return user

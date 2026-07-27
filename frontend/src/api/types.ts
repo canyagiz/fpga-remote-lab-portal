@@ -1,12 +1,15 @@
 // Mirrors backend/app/schemas.py and backend/app/models.py enums.
 
-export type UserRole = "user" | "admin";
+export type UserRole = "user" | "instructor" | "admin";
 
 export interface User {
   id: number;
   username: string;
   email: string;
   role: UserRole;
+  // Lives on the profile row, not the user row, and is null for
+  // accounts created before it became required at registration.
+  full_name: string | null;
 }
 
 export interface CaptchaResponse {
@@ -245,9 +248,36 @@ export interface Board {
   gpio_endpoint: string | null;
   notes: string | null;
   created_at: string;
-  // Resolved live: a board is wherever its programmer is reported from.
+  // Set only to resolve a serial collision (two physical programmers
+  // reporting the same, non-unique clone serial) - null for the
+  // ordinary case where the serial alone is trusted.
+  pinned_shuttle_id: number | null;
+  pinned_sysfs_path: string | null;
+  // Resolved live: a board is wherever its programmer is reported from
+  // (or, once pinned, wherever the pin says - see backend _board_out).
   shuttle_id: number | null;
   shuttle_name: string | null;
+}
+
+/** One live device behind a serial collision. */
+export interface DeviceOccurrence {
+  device_id: number;
+  shuttle_id: number;
+  shuttle_name: string;
+  sysfs_path: string;
+  product: string | null;
+  manufacturer: string | null;
+  first_seen_at: string;
+}
+
+/** The same USB identity reported live by more than one device at once -
+ *  almost always a non-unique factory serial on a cheap clone, not a
+ *  software bug. Resolved by unplugging all-but-one and pinning each as
+ *  it's identified by elimination. */
+export interface SerialCollision {
+  kind: string;
+  usb_serial: string;
+  occurrences: DeviceOccurrence[];
 }
 
 /** Mirrors the backend's discriminated union in
@@ -437,4 +467,240 @@ export class ApiError extends Error {
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+// --- groups, invitations, quotas ---
+
+export interface Group {
+  id: number;
+  name: string;
+  description: string | null;
+  parent_id: number | null;
+  created_at: string;
+  member_count: number;
+  instructor_count: number;
+  total_member_count: number;
+  // How deep in the tree this group sits. The list arrives parent-first,
+  // so rendering it in order with an indent of `depth` reproduces the
+  // hierarchy without any client-side tree building.
+  depth: number;
+}
+
+export interface GroupMember {
+  user_id: number;
+  username: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface Quota {
+  id: number;
+  group_id: number;
+  group_name: string;
+  lab_id: number;
+  lab_name: string;
+  time_allowed_seconds: number;
+  priority: number;
+  initialization_in_accounting: boolean;
+}
+
+export interface GroupDetail extends Group {
+  members: GroupMember[];
+  instructors: GroupMember[];
+  quotas: Quota[];
+}
+
+export interface AddMembersResult {
+  added: string[];
+  already_members: string[];
+  unknown: string[];
+}
+
+export interface Invitation {
+  id: number;
+  token: string;
+  url: string;
+  group_id: number;
+  group_name: string;
+  created_at: string;
+  expires_at: string | null;
+  max_uses: number | null;
+  uses_count: number;
+  allow_register: boolean;
+  is_active: boolean;
+  is_usable: boolean;
+}
+
+export interface InvitationRedemption {
+  user_id: number;
+  username: string;
+  email: string;
+  redeemed_at: string;
+}
+
+export interface InvitationInfo {
+  valid: boolean;
+  reason: string | null;
+  group_name: string | null;
+  allow_register: boolean;
+  expires_at: string | null;
+  remaining_uses: number | null;
+}
+
+// --- usage log ---
+
+export interface UsageRow {
+  reservation_id: number;
+  user_id: number;
+  username: string;
+  email: string;
+  lab_id: number;
+  lab_name: string;
+  status: string;
+  access_type: AccessType;
+  created_at: string;
+  usage_start_time: string | null;
+  usage_end_time: string | null;
+  origin_ip: string | null;
+  duration_seconds: number | null;
+  bitstream_count: number;
+}
+
+export interface UsagePage {
+  total: number;
+  limit: number;
+  offset: number;
+  rows: UsageRow[];
+}
+
+export interface UsageDetail extends UsageRow {
+  user_agent: string | null;
+  reservation_date: string | null;
+  reservation_time: string | null;
+  hardware_started_at: string | null;
+  weblab_session_started: boolean;
+  groups: string[];
+  bitstreams: Bitstream[];
+}
+
+// --- dashboard ---
+
+export interface UsagePoint {
+  date: string;
+  count: number;
+}
+
+export interface LabSeries {
+  lab_id: number;
+  lab_name: string;
+  points: UsagePoint[];
+}
+
+export interface HeatmapCell {
+  weekday: number;
+  hour: number;
+  count: number;
+}
+
+export interface DurationBucket {
+  lower_seconds: number;
+  upper_seconds: number;
+  count: number;
+}
+
+export interface LabUsageCount {
+  lab_id: number;
+  lab_name: string;
+  count: number;
+}
+
+export interface TopUser {
+  user_id: number;
+  username: string;
+  session_count: number;
+  total_seconds: number;
+}
+
+export interface GeoCount {
+  // ISO 3166-1 alpha-2, or "LOCAL" for sessions driven from inside the
+  // lab's own networks - those have no country and are reported beside
+  // the map rather than on it.
+  country_code: string;
+  count: number;
+}
+
+export interface AdminOverview {
+  total_users: number;
+  total_sessions: number;
+  sessions_last_7_days: number;
+  active_now: number;
+  total_seconds_used: number;
+  daily_total: UsagePoint[];
+  daily_by_lab: LabSeries[];
+  heatmap: HeatmapCell[];
+  duration_histogram: DurationBucket[];
+  per_lab: LabUsageCount[];
+  top_users: TopUser[];
+  latest_uses: UsageRow[];
+  geo: GeoCount[];
+  geo_unlocated: number;
+  geo_available: boolean;
+}
+
+// --- bitstream archive ---
+
+export interface Bitstream {
+  id: number;
+  reservation_id: number;
+  user_id: number;
+  username: string;
+  lab_id: number;
+  lab_name: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  programmed_ok: boolean | null;
+  uploaded_at: string;
+  has_file: boolean;
+}
+
+export interface BitstreamPage {
+  total: number;
+  limit: number;
+  offset: number;
+  rows: Bitstream[];
+}
+
+export interface CopyUpload {
+  user_id: number;
+  username: string;
+  uploaded_at: string;
+}
+
+export interface CopyCluster {
+  sha256: string;
+  filename: string;
+  size_bytes: number;
+  lab_id: number;
+  lab_name: string;
+  uploads: CopyUpload[];
+}
+
+export interface CopyGraphNode {
+  user_id: number;
+  username: string;
+  out_degree: number;
+  in_degree: number;
+}
+
+export interface CopyGraphEdge {
+  source_user_id: number;
+  target_user_id: number;
+  weight: number;
+}
+
+export interface PlagiarismReport {
+  clusters: CopyCluster[];
+  nodes: CopyGraphNode[];
+  edges: CopyGraphEdge[];
 }

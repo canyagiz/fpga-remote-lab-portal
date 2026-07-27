@@ -5,13 +5,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user, require_admin
 from app.models import Lab, Reservation, ReservationStatus, User, UserRole
 from app.schemas import LabAccessOut, LabCreate, LabOut
 from app.services.availability import next_available_at
 from app.services import deployments
+from app.services import quota as quota_service
 from app.services.weblab import WeblabSessionError, start_weblab_session
 
 router = APIRouter(prefix="/labs", tags=["labs"])
@@ -115,25 +115,35 @@ def access_lab(
             detail="You need an active reservation to access this lab",
         )
 
+    # Recorded on first access, not at booking time, and never overwritten:
+    # a slot booked from a laptop is routinely used from somewhere else
+    # hours later, and it is where the session was actually driven from
+    # that matters. uvicorn runs with --proxy-headers behind nginx (see
+    # deploy/fpga-remote-lab.service), so request.client.host is already
+    # the real browser address rather than the proxy's.
+    if reservation.origin_ip is None:
+        reservation.origin_ip = request.client.host if request.client else None
+        reservation.user_agent = (request.headers.get("user-agent") or "")[:500] or None
+        # Committed here rather than riding along with the session-start
+        # commit below: re-accessing an already-open session takes the
+        # other branch entirely, which never commits, so the record would
+        # be lost for exactly the users who reload the page.
+        db.commit()
+
     # Reuse the session started for this reservation if one already
     # exists - each fresh call otherwise opens a brand-new WebLab session
     # on the same physical board, so opening several tabs (or clicking
     # Access more than once) would give each of them independent,
     # simultaneous control over the same hardware.
     if reservation.weblab_session_url is None:
-        # Based on hardware_started_at, not usage_start_time: usage_start_time
-        # marks when the reservation was claimed (and keeps the board's
-        # calendar window and expiry sweep anchored to that instant - see
-        # models.py), but the hardware clock itself must only start once a
-        # session actually opens. Otherwise a failed attempt below (a
-        # deployment-health rejection above, CT300 mid-restart, ...) would
-        # already have "spent" time against a session the user was never
-        # let into, and every retry would be handed a shorter duration.
-        if reservation.hardware_started_at is not None:
-            elapsed = (datetime.utcnow() - reservation.hardware_started_at).total_seconds()
-        else:
-            elapsed = 0
-        remaining = max(int(settings.session_duration_seconds - elapsed), 30)
+        # How long this user gets on this board, and which clock that is
+        # counted from, now comes from the quota granted to their group -
+        # falling back to the single global session length when no group
+        # of theirs has one for this lab. See services/quota.py for why
+        # the two clocks (hardware_started_at vs usage_start_time) are not
+        # interchangeable.
+        quota = quota_service.resolve(db, user, lab)
+        remaining = quota_service.remaining_seconds(reservation, quota)
         back_url = f"{str(request.base_url).rstrip('/')}/boards"
 
         try:

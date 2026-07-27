@@ -22,7 +22,7 @@ export const partners: Partner[] = [
     name: "Universidad Nacional de San Luis",
     url: "https://www.unsl.edu.ar",
     logo: "/unsl-logo.png",
-    logoClassName: "h-14 w-auto",
+    logoClassName: "h-20 w-auto",
   },
   {
     name: "BodyFormer",

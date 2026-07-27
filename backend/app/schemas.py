@@ -47,10 +47,23 @@ class RegisterRequest(BaseModel):
     username: str
     email: str
     password: str
+    # Untyped, empty-string default like the other plain fields here (not
+    # EmailStr/Field-constrained) - a blank full_name is a real content-
+    # validation failure (see validate_registration_full_name below), and
+    # must be rejected inside register() itself, after the rate-limit
+    # gate, not by pydantic 422'ing the request before that check runs.
+    full_name: str = ""
     captcha_answer: int
     csrf_token: str
     # Hidden honeypot field: real users never fill this in.
     website: str = ""
+    # Optional: set when the visitor arrived through an invitation link,
+    # which enrols them in that group the moment the account exists. An
+    # unknown or expired token is *not* a registration failure - the
+    # account is still created, it just joins no group. Refusing the
+    # whole registration over a stale link would strand a student who was
+    # given the wrong URL, with nothing they can do about it.
+    invitation_token: str | None = None
 
 
 def validate_registration_username(username: str) -> None:
@@ -89,6 +102,17 @@ def validate_registration_password(password: str) -> None:
         raise ValueError("Password must contain at least one number")
 
 
+def validate_registration_full_name(full_name: str) -> None:
+    # Matches user_profiles.full_name's own String(100) column length.
+    # Checked last in register()'s validation chain (after username/
+    # email/password) so it can't change the status code any existing
+    # test for those already asserts.
+    if len(full_name.strip()) == 0:
+        raise ValueError("Full name is required")
+    if len(full_name) > 100:
+        raise ValueError("Full name must be 100 characters or fewer")
+
+
 class LoginRequest(BaseModel):
     # Despite the name, this is matched against either username or email
     # (see routers/auth.py::login) - kept as "username" rather than
@@ -112,6 +136,11 @@ class UserOut(BaseModel):
     username: str
     email: str
     role: UserRole
+    # Read off the separate UserProfile row rather than a User column, so
+    # it cannot come from from_attributes and is built explicitly by
+    # routers/auth.py::_user_out. Nullable because accounts created
+    # before full_name was required at registration have no profile row.
+    full_name: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -359,6 +388,10 @@ class AdminUserDetail(BaseModel):
     is_root_admin: bool
     profile: ProfileOut | None
     reservations: list[AdminReservationOut]
+    # Cohorts this member belongs to, and the ones they teach - the two
+    # things that decide what they may access and what they may see.
+    groups: list[str] = []
+    teaches: list[str] = []
 
 
 class AdminEntry(BaseModel):
@@ -533,6 +566,11 @@ class BoardCreate(BaseModel):
     video_capture_serial: str | None = Field(default=None, max_length=128)
     gpio_endpoint: str | None = Field(default=None, max_length=128)
     notes: str | None = Field(default=None, max_length=2000)
+    # Set only when this registration is resolving a serial collision -
+    # see BoardPinRequest. Left null for the ordinary case, where the
+    # serial is trusted to be genuinely unique on its own.
+    pinned_shuttle_id: int | None = None
+    pinned_sysfs_path: str | None = Field(default=None, max_length=255)
 
 
 class BoardOut(BaseModel):
@@ -547,8 +585,11 @@ class BoardOut(BaseModel):
     gpio_endpoint: str | None
     notes: str | None
     created_at: datetime
+    pinned_shuttle_id: int | None = None
+    pinned_sysfs_path: str | None = None
     # Derived, not stored: a board lives wherever its programmer is
     # currently reported, so this changes by itself when hardware moves.
+    # Once pinned, resolved only against that pin - see _board_out().
     shuttle_id: int | None = None
     shuttle_name: str | None = None
 
@@ -566,6 +607,41 @@ class UnclaimedDeviceOut(BaseModel):
     sysfs_path: str
     jtag_chain: list[dict] | None
     first_seen_at: datetime
+
+
+class DeviceOccurrenceOut(BaseModel):
+    """One live device behind a serial collision - see SerialCollisionOut."""
+
+    device_id: int
+    shuttle_id: int
+    shuttle_name: str
+    sysfs_path: str
+    product: str | None
+    manufacturer: str | None
+    first_seen_at: datetime
+
+
+class SerialCollisionOut(BaseModel):
+    """The same USB identity reported live by more than one device at once -
+    almost always a non-unique factory serial on a cheap clone, not a
+    software bug. `occurrences` lists every currently-present device
+    claiming it; resolving one means unplugging all-but-one and pinning
+    each as it's identified by elimination (see the pin endpoint)."""
+
+    kind: str
+    usb_serial: str
+    occurrences: list[DeviceOccurrenceOut]
+
+
+class BoardPinRequest(BaseModel):
+    """Records a human's resolution of a serial collision: 'this board is
+    physically on this shuttle' (and, if two colliding units sit on the
+    SAME shuttle, at this port), confirmed by watching the device vanish
+    from the live list when unplugged rather than trusting the serial
+    alone."""
+
+    shuttle_id: int
+    sysfs_path: str | None = None
 
 
 class LabTemplateCreate(BaseModel):
@@ -828,3 +904,360 @@ class PiProvisionJobStarted(BaseModel):
     job_id: str
     pi_host: str
     status: str
+
+
+# ---- Groups (cohorts / courses) ---------------------------------------
+
+
+class GroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=150)
+    description: str | None = Field(default=None, max_length=2000)
+    parent_id: int | None = None
+
+
+class GroupUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=150)
+    description: str | None = Field(default=None, max_length=2000)
+    # Distinguishing "leave the parent alone" from "make this a top-level
+    # group" needs three states, and JSON has no way to express the
+    # difference between a missing key and an explicit null through a
+    # plain `int | None`. The extra flag carries it.
+    parent_id: int | None = None
+    clear_parent: bool = False
+
+
+class GroupMemberOut(BaseModel):
+    user_id: int
+    username: str
+    email: str
+    role: UserRole
+
+
+class GroupOut(BaseModel):
+    id: int
+    name: str
+    description: str | None
+    parent_id: int | None
+    created_at: datetime
+    member_count: int
+    instructor_count: int
+    # Members of this group and everything under it - the number that
+    # actually answers "how big is this course", since enrolment usually
+    # sits on the term-level children rather than the umbrella.
+    total_member_count: int
+    depth: int
+
+
+class GroupDetailOut(GroupOut):
+    members: list[GroupMemberOut]
+    instructors: list[GroupMemberOut]
+    quotas: list["QuotaOut"]
+
+
+class AddMembersRequest(BaseModel):
+    """Add people by id, or by pasting a list of emails/usernames.
+
+    The paste path is what makes enrolling a class practical - the old
+    system's "add multiple users" panel existed for the same reason.
+    """
+
+    user_ids: list[int] = Field(default_factory=list)
+    identifiers: list[str] = Field(default_factory=list)
+
+
+class AddMembersResult(BaseModel):
+    added: list[str]
+    already_members: list[str]
+    # Identifiers that match no account. Reported rather than silently
+    # skipped: a typo in a pasted list is the most likely reason a student
+    # later says they cannot see the lab.
+    unknown: list[str]
+
+
+# ---- Invitations ------------------------------------------------------
+
+
+class InvitationCreate(BaseModel):
+    group_id: int
+    expires_at: datetime | None = None
+    max_uses: int | None = Field(default=None, ge=1, le=10000)
+    allow_register: bool = True
+
+
+class InvitationOut(BaseModel):
+    id: int
+    token: str
+    url: str
+    group_id: int
+    group_name: str
+    created_at: datetime
+    expires_at: datetime | None
+    max_uses: int | None
+    uses_count: int
+    allow_register: bool
+    is_active: bool
+    # Computed server-side so the panel and the redeem endpoint can never
+    # disagree about whether a link still works.
+    is_usable: bool
+
+
+class InvitationRedemptionOut(BaseModel):
+    user_id: int
+    username: str
+    email: str
+    redeemed_at: datetime
+
+
+class InvitationInfoOut(BaseModel):
+    """What an unauthenticated visitor is told about an invitation link.
+
+    Deliberately thin: the group name (so they know what they are
+    joining) and whether the link still works. No member list, no
+    inviter, nothing that turns a leaked link into a roster.
+    """
+
+    valid: bool
+    reason: str | None = None
+    group_name: str | None = None
+    allow_register: bool = False
+    expires_at: datetime | None = None
+    remaining_uses: int | None = None
+
+
+# ---- Quotas (group x lab permissions) ---------------------------------
+
+
+class QuotaCreate(BaseModel):
+    lab_id: int
+    # Upper bound is a guard against a typo (a stray zero) silently
+    # handing one cohort a board for a week.
+    time_allowed_seconds: int = Field(ge=30, le=86400)
+    priority: int = Field(default=5, ge=0, le=100)
+    initialization_in_accounting: bool = False
+
+
+class QuotaUpdate(BaseModel):
+    time_allowed_seconds: int | None = Field(default=None, ge=30, le=86400)
+    priority: int | None = Field(default=None, ge=0, le=100)
+    initialization_in_accounting: bool | None = None
+
+
+class QuotaOut(BaseModel):
+    id: int
+    group_id: int
+    group_name: str
+    lab_id: int
+    lab_name: str
+    time_allowed_seconds: int
+    priority: int
+    initialization_in_accounting: bool
+
+
+class EffectiveQuotaOut(BaseModel):
+    """What a specific user actually gets on a specific lab, and why."""
+
+    user_id: int
+    lab_id: int
+    time_allowed_seconds: int
+    priority: int
+    initialization_in_accounting: bool
+    source_group_id: int | None
+    source_group_name: str | None
+
+
+# ---- Usage log --------------------------------------------------------
+
+
+class AdminUsageRow(BaseModel):
+    reservation_id: int
+    user_id: int
+    username: str
+    email: str
+    lab_id: int
+    lab_name: str
+    status: ReservationStatus
+    access_type: ReservationAccessType
+    created_at: datetime
+    usage_start_time: datetime | None
+    usage_end_time: datetime | None
+    origin_ip: str | None
+    # Null while a session is still running, or when it never started.
+    duration_seconds: int | None
+    bitstream_count: int
+
+
+class AdminUsagePage(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    rows: list[AdminUsageRow]
+
+
+class AdminUsageDetail(AdminUsageRow):
+    """Everything recorded about one session.
+
+    The equivalent of the old panel's log detail page, including its
+    "commands and files sent" section - which here means the bitstreams
+    the user actually pushed to the board.
+    """
+
+    user_agent: str | None
+    reservation_date: date | None
+    reservation_time: time | None
+    hardware_started_at: datetime | None
+    weblab_session_started: bool
+    groups: list[str]
+    bitstreams: list["BitstreamOut"]
+
+
+# ---- Admin dashboard --------------------------------------------------
+
+
+class UsagePoint(BaseModel):
+    date: date
+    count: int
+
+
+class LabSeries(BaseModel):
+    lab_id: int
+    lab_name: str
+    points: list[UsagePoint]
+
+
+class HeatmapCell(BaseModel):
+    # 0 = Monday, matching Python's date.weekday().
+    weekday: int
+    hour: int
+    count: int
+
+
+class DurationBucket(BaseModel):
+    lower_seconds: int
+    upper_seconds: int
+    count: int
+
+
+class LabUsageCount(BaseModel):
+    lab_id: int
+    lab_name: str
+    count: int
+
+
+class TopUserEntry(BaseModel):
+    user_id: int
+    username: str
+    session_count: int
+    total_seconds: int
+
+
+class GeoCount(BaseModel):
+    # ISO 3166-1 alpha-2, or the literal "LOCAL" for sessions driven from
+    # inside the lab's own networks - those are real, but they have no
+    # country, and placing them on the map would be an invention.
+    country_code: str
+    count: int
+
+
+class AdminOverviewOut(BaseModel):
+    total_users: int
+    total_sessions: int
+    sessions_last_7_days: int
+    active_now: int
+    total_seconds_used: int
+    # Sessions per day, for the whole window and per lab - the two series
+    # the old home page drew ("Total" plus one line per experiment).
+    daily_total: list[UsagePoint]
+    daily_by_lab: list[LabSeries]
+    heatmap: list[HeatmapCell]
+    duration_histogram: list[DurationBucket]
+    per_lab: list[LabUsageCount]
+    top_users: list[TopUserEntry]
+    latest_uses: list[AdminUsageRow]
+    # Sessions by country, plus the two things the map must not hide: how
+    # many sessions have no recorded origin at all, and whether a lookup
+    # database is even installed. Without those, an empty map is
+    # indistinguishable from a broken one.
+    geo: list[GeoCount]
+    geo_unlocated: int
+    geo_available: bool
+
+
+# ---- Bitstream archive ------------------------------------------------
+
+
+class BitstreamOut(BaseModel):
+    id: int
+    reservation_id: int
+    user_id: int
+    username: str
+    lab_id: int
+    lab_name: str
+    filename: str
+    sha256: str
+    size_bytes: int
+    programmed_ok: bool | None
+    uploaded_at: datetime
+    # False once the row outlives its file (archive pruned, disk failure) -
+    # the download button is hidden rather than returning a 404.
+    has_file: bool
+
+
+class BitstreamPage(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    rows: list[BitstreamOut]
+
+
+class CopyUploadOut(BaseModel):
+    user_id: int
+    username: str
+    uploaded_at: datetime
+
+
+class CopyClusterOut(BaseModel):
+    sha256: str
+    filename: str
+    size_bytes: int
+    lab_id: int
+    lab_name: str
+    uploads: list[CopyUploadOut]
+
+
+class CopyGraphNode(BaseModel):
+    user_id: int
+    username: str
+    out_degree: int
+    in_degree: int
+
+
+class CopyGraphEdge(BaseModel):
+    source_user_id: int
+    target_user_id: int
+    weight: int
+
+
+class PlagiarismReportOut(BaseModel):
+    clusters: list[CopyClusterOut]
+    nodes: list[CopyGraphNode]
+    edges: list[CopyGraphEdge]
+
+
+class SetRoleRequest(BaseModel):
+    # Only these two are assignable here: `admin` comes from the email
+    # allowlist (see services/admin.py) and granting it through a plain
+    # role field would put two sources of truth in conflict.
+    role: UserRole
+
+    @field_validator("role")
+    @classmethod
+    def only_assignable_roles(cls, value: UserRole) -> UserRole:
+        if value not in (UserRole.user, UserRole.instructor):
+            raise ValueError("Only 'user' and 'instructor' can be assigned here")
+        return value
+
+
+# Both of these reference a model defined further down the file, so their
+# forward references cannot resolve at class-creation time.
+GroupDetailOut.model_rebuild()
+AdminUsageDetail.model_rebuild()

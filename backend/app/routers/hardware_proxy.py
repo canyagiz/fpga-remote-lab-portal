@@ -7,8 +7,10 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
-from app.models import Lab, Reservation, ReservationStatus
+from app.models import Lab, Reservation, ReservationStatus, User
+from app.services import bitstreams as bitstream_service
 
 router = APIRouter(tags=["hardware-proxy"])
 logger = logging.getLogger("fpga_remote_lab")
@@ -29,6 +31,121 @@ _HOP_BY_HOP_HEADERS = {
     "content-length",
     "host",
 }
+
+
+@router.api_route("/hw/{lab_id}/upload_bitstream", methods=["POST"])
+async def proxy_upload_and_archive_bitstream(lab_id: int, request: Request, db: Session = Depends(get_db)):
+    """Archive a lab-mode bitstream on its way to the board.
+
+    The second path (after /logout) that nginx carves out of the
+    otherwise-direct /hw/{lab_id}/* route to CT300. Doing the capture here
+    rather than in the hardware container's own upload handler is what
+    keeps this feature out of `c_x_lab_overlay`, which is shared by three
+    labs and is not ours to change - and it means the archive works
+    identically for every board, including ones added later, with no
+    per-overlay code at all.
+
+    The request is forwarded byte-for-byte, with its original multipart
+    boundary: the container re-parses it and must see exactly what the
+    browser sent, including the CSRF field it checks. We only read a copy.
+    """
+    lab = db.get(Lab, lab_id)
+    if lab is None or lab.backend_url is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+
+    # Length check before reading: buffering the body is what this limit
+    # exists to bound, so it has to happen first. The hardware containers
+    # apply their own, tighter per-board limits after this.
+    declared_length = request.headers.get("content-length")
+    if declared_length is not None and declared_length.isdigit():
+        if int(declared_length) > settings.bitstream_max_upload_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="That file is too large to upload",
+            )
+
+    body = await request.body()
+    if len(body) > settings.bitstream_max_upload_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="That file is too large to upload",
+        )
+
+    # The board's current holder. Single-active-session-per-board is the
+    # invariant that makes this correct (the same assumption /logout
+    # already relies on): whoever is uploading right now is whoever the
+    # active reservation belongs to.
+    reservation = db.scalar(
+        select(Reservation).where(
+            Reservation.lab_id == lab_id,
+            Reservation.status == ReservationStatus.active,
+        )
+    )
+
+    filename: str | None = None
+    content: bytes | None = None
+    if reservation is not None:
+        try:
+            # Safe after body(): Starlette replays the cached body rather
+            # than re-reading the (already consumed) stream.
+            form = await request.form()
+            try:
+                uploaded = form.get("file")
+                if uploaded is not None and hasattr(uploaded, "read"):
+                    filename = uploaded.filename or "upload.bin"
+                    content = await uploaded.read()
+            finally:
+                await form.close()
+        except Exception:
+            # A body we cannot parse is not our problem to report - the
+            # container is about to reject it and tell the user why. All
+            # we lose is the archive copy.
+            logger.exception("Could not parse bitstream upload for lab %d", lab_id)
+
+    target_url = f"{lab.backend_url}/upload_bitstream"
+    upstream_headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS}
+    upstream_headers.update(
+        {
+            "X-Forwarded-Prefix": f"/hw/{lab_id}",
+            "X-Forwarded-Host": request.headers.get("host", ""),
+            "X-Forwarded-Proto": request.url.scheme,
+        }
+    )
+
+    async with httpx.AsyncClient(follow_redirects=False, timeout=120.0) as client:
+        # Generous timeout: this call blocks on a real JTAG programming
+        # run on the far side, not just an HTTP round trip.
+        upstream_response = await client.request(
+            "POST", target_url, headers=upstream_headers, params=request.query_params, content=body
+        )
+
+    if reservation is not None and content is not None:
+        programmed_ok: bool | None = None
+        try:
+            payload = upstream_response.json()
+            if isinstance(payload, dict) and "error" in payload:
+                programmed_ok = payload["error"] is False
+        except ValueError:
+            pass
+
+        user = db.get(User, reservation.user_id)
+        if user is not None:
+            bitstream_service.store(
+                db,
+                reservation=reservation,
+                user=user,
+                lab=lab,
+                filename=filename or "upload.bin",
+                content=content,
+                programmed_ok=programmed_ok,
+            )
+
+    response_headers = {
+        k: v for k, v in upstream_response.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS
+    }
+    return Response(
+        content=upstream_response.content, status_code=upstream_response.status_code, headers=response_headers
+    )
 
 
 @router.api_route("/hw/{lab_id}/logout", methods=["POST"])

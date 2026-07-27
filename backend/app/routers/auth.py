@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import LoginAttempt, LoginEvent, RegistrationAttempt, TwoFactorCode, User
+from app.models import LoginAttempt, LoginEvent, RegistrationAttempt, TwoFactorCode, User, UserProfile
 from app.schemas import (
     CaptchaOut,
     LoginRequest,
@@ -19,11 +19,13 @@ from app.schemas import (
     UserOut,
     Verify2FARequest,
     validate_registration_email,
+    validate_registration_full_name,
     validate_registration_password,
     validate_registration_username,
 )
 from app.security import generate_two_factor_code, hash_password, mask_email, verify_password
 from app.services.admin import sync_user_role
+from app.services import invitations as invitation_service
 from app.services.captcha import CAPTCHA_TOLERANCE_PX, generate_puzzle
 from app.services.email import send_two_factor_code
 
@@ -56,6 +58,21 @@ def _two_factor_cooldown_remaining(db: Session, user_id: int) -> int:
         return 0
     elapsed_seconds = (datetime.utcnow() - last_code.created_at).total_seconds()
     return max(int(settings.two_factor_resend_cooldown_seconds - elapsed_seconds), 0)
+
+
+def _user_out(user: User) -> UserOut:
+    """full_name lives on the separate UserProfile row (user.profile),
+    not a column on User itself, so it can't just fall out of Pydantic's
+    from_attributes conversion the way id/username/email/role do -
+    built explicitly here instead. Shared by /me and /verify-2fa so both
+    return the same shape."""
+    return UserOut(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        role=user.role,
+        full_name=user.profile.full_name if user.profile else None,
+    )
 
 
 def _login_rate_limit_retry_at(db: Session, ip_address: str) -> datetime | None:
@@ -157,6 +174,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         validate_registration_username(payload.username)
         validate_registration_email(payload.email)
         validate_registration_password(payload.password)
+        validate_registration_full_name(payload.full_name)
     except ValueError as err:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(err))
 
@@ -194,12 +212,30 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username or email already exists")
 
+    # full_name is required at registration (validated above), so every
+    # account from this point on gets a profile row with it filled in -
+    # accounts registered before this field existed simply have none
+    # (profile is nullable, see User.profile / UserOut.full_name).
+    db.add(UserProfile(user_id=user.id, full_name=payload.full_name.strip()))
+    db.commit()
+
     # Verify the email address right away, the way most sites do it -
     # not deferred until whatever this person's first login happens to
     # be. two_factor_enabled defaults to True for every new account (see
     # models.py), so this always fires. verify-2fa/resend-2fa below don't
     # need to change for this - both already key off pending_2fa_user_id
     # in the session, whether login() set it or this did.
+    # Enrol via the invitation link they arrived through, if any. A stale
+    # or unknown token is ignored rather than failing the registration:
+    # the account is the thing they came here for, and an expired link is
+    # something only an admin can fix - stranding the person over it would
+    # be the worse failure. They can be added to the group by hand, or
+    # given a fresh link, afterwards.
+    if payload.invitation_token:
+        invitation = invitation_service.find_usable(db, payload.invitation_token)
+        if invitation is not None:
+            invitation_service.redeem(db, invitation, user)
+
     code = generate_two_factor_code()
     expires_at = datetime.utcnow() + timedelta(seconds=settings.two_factor_code_ttl_seconds)
     db.add(TwoFactorCode(user_id=user.id, code=code, expires_at=expires_at))
@@ -331,7 +367,7 @@ def verify_two_factor(payload: Verify2FARequest, request: Request, db: Session =
     request.session.pop("pending_2fa_user_id", None)
     request.session["user_id"] = user.id
     request.session["session_token"] = user.active_session_token
-    return user
+    return _user_out(user)
 
 
 @router.post("/resend-2fa", response_model=MessageOut)
@@ -376,4 +412,4 @@ def logout(request: Request):
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
-    return user
+    return _user_out(user)

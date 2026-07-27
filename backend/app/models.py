@@ -1,7 +1,23 @@
 import enum
 from datetime import date, datetime, time
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Enum, ForeignKey, Index, Integer, String, Text, Time, func
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Table,
+    Text,
+    Time,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -9,6 +25,13 @@ from app.database import Base
 
 class UserRole(str, enum.Enum):
     user = "user"
+    # Sits between user and admin: sees usage data and statistics, but only
+    # for the groups they are assigned to teach (see group_instructors), and
+    # can never manage accounts or permissions. Unlike `admin`, which is
+    # derived from the email allowlist and re-synced on every login (see
+    # services/admin.py), this one is assigned by hand and must survive that
+    # sync - sync_user_role treats it as a role to preserve, not overwrite.
+    instructor = "instructor"
     admin = "admin"
 
 
@@ -180,6 +203,14 @@ class Reservation(Base):
     # they've even gotten in. Left null while stuck retrying; set once,
     # the first time access_lab's hardware call succeeds.
     hardware_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Where the session was actually opened from, captured once when the
+    # user first clicks Access (see routers/labs.py::access_lab) - not at
+    # booking time, since a slot reserved on a laptop is routinely used
+    # from somewhere else hours later. Null on reservations that expired or
+    # were cancelled before anyone got in, which is exactly the
+    # "never used" signal the admin usage log shows.
+    origin_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="reservations")
     lab: Mapped["Lab"] = relationship(back_populates="reservations")
@@ -356,11 +387,22 @@ class Board(Base):
     exactly why it is a separate table from Device, whose every column is
     overwritten on each scan.
 
-    Deliberately NOT tied to a shuttle. A board is wherever its
-    programmer currently is; binding it to a machine would mean moving a
-    cable required editing the record, which is the manual bookkeeping
-    this system exists to remove. The shuttle is derived at query time by
+    NOT tied to a shuttle by default. A board is wherever its programmer
+    currently is; binding it to a machine would mean moving a cable
+    required editing the record, which is the manual bookkeeping this
+    system exists to remove. The shuttle is derived at query time by
     finding which one currently reports `programmer_serial`.
+
+    That assumption breaks when two physical programmers share a
+    serial - common on cheap USB-Blaster clones, whose EEPROM serial is
+    a non-unique factory default rather than something burned in per
+    unit. When that happens, `programmer_serial` alone can no longer say
+    which shuttle (or which of two ports on the same shuttle) a board
+    is really on, and `pinned_shuttle_id`/`pinned_sysfs_path` exist to
+    record the one piece of information a serial number cannot provide:
+    a human, watching the device disappear when it was unplugged,
+    deciding which physical unit this row is. Left null (the common,
+    uncontested case), resolution works exactly as before.
 
     A human step here is unavoidable, not a shortcut: an IDCODE
     identifies silicon, not a board. The USB-Blaster in this lab reads
@@ -396,11 +438,34 @@ class Board(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
+    # Set only to resolve a serial collision (see class docstring): which
+    # shuttle a human confirmed this specific programmer is on, by
+    # watching it vanish from that shuttle's live device list when
+    # unplugged. Null for the ordinary case of a genuinely unique serial,
+    # where auto-resolution by serial alone is trusted.
+    pinned_shuttle_id: Mapped[int | None] = mapped_column(
+        ForeignKey("shuttles.id", ondelete="SET NULL"), nullable=True
+    )
+    # Which physical USB port on that shuttle, from Device.sysfs_path -
+    # only needed when two colliding units sit on the SAME shuttle, where
+    # the shuttle alone cannot tell them apart either.
+    pinned_sysfs_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     __table_args__ = (
-        # One board per programmer. Claiming a serial that already backs
-        # another board is a mistake worth refusing rather than silently
-        # producing two boards that are really one.
-        Index("ix_boards_programmer_serial", "programmer_serial", unique=True),
+        # One board per (programmer, pin). Unpinned boards (the common
+        # case) still collide on programmer_serial alone here - Postgres
+        # treats NULL as distinct from NULL, so this index cannot catch
+        # that on its own; register_board() enforces it there instead,
+        # with an explicit exception for boards going through collision
+        # resolution (which always set a pin, and are exactly the case
+        # this index exists to allow).
+        Index(
+            "ix_boards_programmer_serial_pin",
+            "programmer_serial",
+            "pinned_shuttle_id",
+            "pinned_sysfs_path",
+            unique=True,
+        ),
         Index("ix_boards_label_lower", func.lower(label), unique=True),
     )
 
@@ -514,4 +579,197 @@ class AdminEmail(Base):
         # Case-insensitive uniqueness, same pattern as users.email - one
         # grant per address regardless of how it was typed.
         Index("ix_admin_emails_email_lower", func.lower(email), unique=True),
+    )
+
+
+# Membership and teaching assignment are two separate links between the
+# same pair of tables on purpose: an instructor who is also enrolled in a
+# course would otherwise be indistinguishable from a student in it.
+user_groups = Table(
+    "user_groups",
+    Base.metadata,
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("group_id", ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True),
+)
+
+group_instructors = Table(
+    "group_instructors",
+    Base.metadata,
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("group_id", ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Group(Base):
+    """A cohort - in practice a course, or a term of one.
+
+    Hierarchical (parent_id) because that is how the teaching actually
+    nests: one long-lived "FPGA Vision Lab" umbrella with a child per
+    course and term under it. A quota granted on the parent applies to
+    every descendant (see services/quota.py), so the common case - "every
+    course gets 4 minutes on the Cyclone V" - is one row rather than one
+    per term.
+    """
+
+    __tablename__ = "groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(150))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # SET NULL rather than CASCADE: deleting an umbrella group must not
+    # silently take a term's worth of enrolments down with it. The children
+    # resurface as top-level groups instead, where they are visible and can
+    # be re-parented or deleted deliberately.
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("groups.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    parent: Mapped["Group | None"] = relationship(
+        back_populates="children", remote_side=[id]
+    )
+    children: Mapped[list["Group"]] = relationship(back_populates="parent")
+    members: Mapped[list["User"]] = relationship(secondary=user_groups)
+    instructors: Mapped[list["User"]] = relationship(secondary=group_instructors)
+
+    __table_args__ = (
+        Index("ix_groups_name_lower", func.lower(name), unique=True),
+    )
+
+
+class Invitation(Base):
+    """A shareable link that enrols whoever opens it into one group.
+
+    The alternative - an admin creating 200 accounts by hand each term, or
+    handing out a shared password - is what this replaces. The link is the
+    credential, so it is deliberately limited on three independent axes
+    (expiry, use count, and an on/off switch): a link posted in a lecture
+    slide deck outlives the lecture, and there has to be a way to cut it
+    off without deleting the group it points at.
+    """
+
+    __tablename__ = "invitations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Null means "no expiry" / "unlimited" respectively, rather than
+    # encoding forever as a sentinel date or a huge number.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0)
+    # False turns the link into "existing accounts may join this group, but
+    # it cannot be used to create a new account" - the setting you want once
+    # a course has started and you are only adding stragglers who already
+    # have logins.
+    allow_register: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    group: Mapped["Group"] = relationship()
+
+
+class InvitationRedemption(Base):
+    """One row per account that actually came in through an invitation.
+
+    Kept separately from invitations.uses_count (which is only a counter)
+    so an admin can answer "who joined via this link", and so a repeat
+    click by the same person cannot inflate the count.
+    """
+
+    __tablename__ = "invitation_redemptions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    invitation_id: Mapped[int] = mapped_column(
+        ForeignKey("invitations.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    redeemed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    user: Mapped["User"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("invitation_id", "user_id", name="uq_invitation_redemption"),
+    )
+
+
+class UploadedBitstream(Base):
+    """A bitstream a user pushed to a board in lab mode, archived.
+
+    Before this, an upload overwrote the previous one at a fixed path on
+    the hardware host and nothing recorded who sent what - so a session's
+    contents were gone the moment the next user uploaded, and an FPGA's
+    configuration RAM is volatile anyway (power cycle and the design is
+    gone). The sha256 is what makes the copy-detection report possible at
+    all: two students submitting byte-identical files collide here even
+    though nothing else about their sessions matches.
+    """
+
+    __tablename__ = "uploaded_bitstreams"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # CASCADE, unlike reservations->users: a bitstream is an artefact *of*
+    # a session, so it has no meaning once that session row is gone. The
+    # file on disk is cleaned up by the same code path that deletes the
+    # row (see services/bitstreams.py) - Postgres cannot unlink files.
+    reservation_id: Mapped[int] = mapped_column(
+        ForeignKey("reservations.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    lab_id: Mapped[int] = mapped_column(ForeignKey("labs.id", ondelete="CASCADE"))
+    filename: Mapped[str] = mapped_column(String(255))
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    # Null when the bytes could not be written to the archive directory
+    # (disk full, permissions). The row is still recorded in that case:
+    # knowing *that* an upload happened, and its hash, still answers the
+    # copy-detection and audit questions even without the file itself.
+    stored_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Whether the hardware host reported a successful programming run for
+    # this file. A rejected upload (bad file, JTAG chain down) is still
+    # worth keeping - it is usually the evidence for the support question
+    # that follows.
+    programmed_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    user: Mapped["User"] = relationship()
+    lab: Mapped["Lab"] = relationship()
+    reservation: Mapped["Reservation"] = relationship()
+
+
+class GroupLabPermission(Base):
+    """What one group is allowed on one board.
+
+    This is the quota model the old WebLab admin expressed as an
+    "experiment_allowed" permission, kept because the three knobs each
+    answer a question a single global session length cannot:
+    how long, who wins when two people want the same board, and whether
+    the board's own setup time is billed to the student.
+    """
+
+    __tablename__ = "group_lab_permissions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
+    lab_id: Mapped[int] = mapped_column(ForeignKey("labs.id", ondelete="CASCADE"), index=True)
+    time_allowed_seconds: Mapped[int] = mapped_column(Integer)
+    # Lower number wins, matching the convention the old system used (and
+    # UNIX nice values): "priority 1" reading as first is what people
+    # expect, so the queue sorts ascending.
+    priority: Mapped[int] = mapped_column(Integer, default=5)
+    # Programming an FPGA over JTAG takes a few seconds of wall clock
+    # before the user can do anything. False (the default) starts their
+    # clock once the board is actually theirs to drive; True bills that
+    # setup time to them, which is what you want on a heavily contended
+    # board where the setup itself is the scarce resource.
+    initialization_in_accounting: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    group: Mapped["Group"] = relationship()
+    lab: Mapped["Lab"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("group_id", "lab_id", name="uq_group_lab_permission"),
     )

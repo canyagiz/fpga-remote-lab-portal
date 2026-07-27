@@ -1,14 +1,17 @@
 from tests.helpers import login, register
 
 
-def test_new_user_has_an_empty_profile(client):
-    register(client, "user1", "user1@example.com")
+def test_new_user_profile_has_only_full_name_from_registration(client):
+    """full_name is now required at registration (see test_auth.py) and
+    seeds the profile row at that point - every other field starts empty
+    until the user fills in the rest via PUT /api/profile."""
+    register(client, "user1", "user1@example.com", full_name="User One")
     login(client, "user1")
 
     response = client.get("/api/profile")
     assert response.status_code == 200
     assert response.json() == {
-        "full_name": None,
+        "full_name": "User One",
         "school": None,
         "department": None,
         "age": None,
@@ -208,8 +211,11 @@ def test_profile_is_private_per_user(client):
     login(client, "user1")
     client.put("/api/profile", json={"full_name": "User One"})
 
-    register(client, "user2", "user2@example.com")
+    # Both users have a full_name from registration itself now - the
+    # thing this test actually checks is that user2 sees their own
+    # ("User Two"), never user1's overwritten one, not that it's None.
+    register(client, "user2", "user2@example.com", full_name="User Two")
     login(client, "user2")
 
     response = client.get("/api/profile")
-    assert response.json()["full_name"] is None
+    assert response.json()["full_name"] == "User Two"

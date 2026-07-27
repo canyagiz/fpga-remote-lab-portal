@@ -21,9 +21,22 @@ import {
   ShuttleEnrolled,
   UnclaimedDevice,
   AccessType,
+  AddMembersResult,
+  AdminOverview,
   AdminUserDetail,
   AdminUserSummary,
   ApiError,
+  BitstreamPage,
+  Group,
+  GroupDetail,
+  GroupMember,
+  Invitation,
+  InvitationInfo,
+  InvitationRedemption,
+  PlagiarismReport,
+  Quota,
+  UsageDetail,
+  UsagePage,
   CalendarEntry,
   CaptchaResponse,
   Lab,
@@ -34,6 +47,7 @@ import {
   Profile,
   PublicProfile,
   Reservation,
+  SerialCollision,
   User,
 } from "./types";
 
@@ -102,9 +116,14 @@ export const register = (data: {
   username: string;
   email: string;
   password: string;
+  full_name: string;
   captcha_answer: number;
   csrf_token: string;
   website?: string;
+  // Set when the visitor arrived through an invitation link. A stale
+  // token does not fail the registration - the account is created either
+  // way, it simply joins no group.
+  invitation_token?: string | null;
 }) => post<LoginResult>("/api/auth/register", { website: "", ...data });
 
 export const login = (username: string, password: string) =>
@@ -195,6 +214,22 @@ export const getFleetDevices = (opts: { includeAbsent?: boolean; shuttleId?: num
 export const getUnclaimedDevices = () =>
   get<UnclaimedDevice[]>("/api/admin/fleet/boards/unclaimed");
 
+// Every device currently reporting one USB identity - what the collision
+// ceremony polls before and after asking someone to unplug one physical
+// unit, so the row that disappears identifies which shuttle it was on.
+export const getDevicesBySerial = (kind: string, usbSerial: string, includeAbsent = false) => {
+  const params = new URLSearchParams({ kind, usb_serial: usbSerial });
+  if (includeAbsent) params.set("include_absent", "true");
+  return get<Device[]>(`/api/admin/fleet/devices/by-serial?${params.toString()}`);
+};
+
+export const getCollisions = () => get<SerialCollision[]>("/api/admin/fleet/collisions");
+
+// Records a human's resolution of a serial collision: this board is
+// physically on this shuttle (and, if needed, this port).
+export const pinBoard = (id: number, data: { shuttle_id: number; sysfs_path?: string | null }) =>
+  post<Board>(`/api/admin/fleet/boards/${id}/pin`, data);
+
 export const getBoards = () => get<Board[]>("/api/admin/fleet/boards");
 export const registerBoard = (data: {
   label: string;
@@ -204,6 +239,8 @@ export const registerBoard = (data: {
   video_capture_serial?: string | null;
   gpio_endpoint?: string | null;
   notes?: string | null;
+  pinned_shuttle_id?: number | null;
+  pinned_sysfs_path?: string | null;
 }) => post<Board>("/api/admin/fleet/boards", data);
 // Partial: only the fields sent are touched, so this cannot blank the
 // rest. An empty string clears an optional field.
@@ -317,3 +354,149 @@ export const getPiProvisionStatus = (jobId: string) =>
   get<ProvisionJobStatus>(`/api/admin/fleet/pi/provision/${jobId}`);
 
 export { ApiError };
+
+// --- admin: usage log & dashboard ---
+
+// Every list endpoint below takes the same shape of filter object, and
+// undefined values are dropped rather than sent as the string
+// "undefined" - FastAPI would reject those as validation errors.
+function query(params: Record<string, string | number | undefined | null>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : "";
+}
+
+// A type alias rather than an interface, deliberately: only aliases get
+// TypeScript's implicit index signature, which is what lets them be
+// passed to query() as a Record.
+export type UsageFilters = {
+  user_id?: number;
+  lab_id?: number;
+  status?: string;
+  access_type?: string;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+  // ISO alpha-2, or "LOCAL" for the lab's own networks. Set when a
+  // country is picked on the dashboard map.
+  country?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export const getAdminOverview = (days = 365) =>
+  get<AdminOverview>(`/api/admin/overview${query({ days })}`);
+export const getAdminUsage = (filters: UsageFilters = {}) =>
+  get<UsagePage>(`/api/admin/usage${query(filters)}`);
+export const getAdminUsageDetail = (reservationId: number) =>
+  get<UsageDetail>(`/api/admin/usage/${reservationId}`);
+
+// --- admin: groups ---
+
+export const getGroups = () => get<Group[]>("/api/admin/groups");
+export const getGroupDetail = (id: number) => get<GroupDetail>(`/api/admin/groups/${id}`);
+export const createGroup = (data: { name: string; description?: string | null; parent_id?: number | null }) =>
+  post<Group>("/api/admin/groups", data);
+export const updateGroup = (
+  id: number,
+  data: Partial<{ name: string; description: string | null; parent_id: number | null; clear_parent: boolean }>,
+) => request<Group>(`/api/admin/groups/${id}`, { method: "PATCH", body: JSON.stringify(data) });
+export const deleteGroup = (id: number) => del<MessageResponse>(`/api/admin/groups/${id}`);
+
+export const addGroupMembers = (id: number, data: { user_ids?: number[]; identifiers?: string[] }) =>
+  post<AddMembersResult>(`/api/admin/groups/${id}/members`, data);
+export const removeGroupMember = (id: number, userId: number) =>
+  del<MessageResponse>(`/api/admin/groups/${id}/members/${userId}`);
+export const addGroupInstructors = (id: number, data: { user_ids?: number[]; identifiers?: string[] }) =>
+  post<AddMembersResult>(`/api/admin/groups/${id}/instructors`, data);
+export const removeGroupInstructor = (id: number, userId: number) =>
+  del<MessageResponse>(`/api/admin/groups/${id}/instructors/${userId}`);
+
+export const setUserRole = (userId: number, role: "user" | "instructor") =>
+  post<MessageResponse>(`/api/admin/users/${userId}/role`, { role });
+
+// --- admin: quotas ---
+
+export const getQuotas = () => get<Quota[]>("/api/admin/quotas");
+export const createQuota = (
+  groupId: number,
+  data: {
+    lab_id: number;
+    time_allowed_seconds: number;
+    priority?: number;
+    initialization_in_accounting?: boolean;
+  },
+) => post<Quota>(`/api/admin/groups/${groupId}/quotas`, data);
+export const updateQuota = (
+  id: number,
+  data: Partial<{
+    time_allowed_seconds: number;
+    priority: number;
+    initialization_in_accounting: boolean;
+  }>,
+) => request<Quota>(`/api/admin/quotas/${id}`, { method: "PATCH", body: JSON.stringify(data) });
+export const deleteQuota = (id: number) => del<MessageResponse>(`/api/admin/quotas/${id}`);
+
+// --- admin: invitations ---
+
+export const getInvitations = () => get<Invitation[]>("/api/admin/invitations");
+export const createInvitation = (data: {
+  group_id: number;
+  expires_at?: string | null;
+  max_uses?: number | null;
+  allow_register?: boolean;
+}) => post<Invitation>("/api/admin/invitations", data);
+export const disableInvitation = (id: number) =>
+  post<Invitation>(`/api/admin/invitations/${id}/disable`);
+export const deleteInvitation = (id: number) =>
+  del<MessageResponse>(`/api/admin/invitations/${id}`);
+export const getInvitationRedemptions = (id: number) =>
+  get<InvitationRedemption[]>(`/api/admin/invitations/${id}/redemptions`);
+
+// --- invitations (public / self-service) ---
+
+export const getInvitationInfo = (token: string) =>
+  get<InvitationInfo>(`/api/invitations/${encodeURIComponent(token)}`);
+export const acceptInvitation = (token: string) =>
+  post<MessageResponse>(`/api/invitations/${encodeURIComponent(token)}/accept`);
+
+// --- admin: bitstream archive ---
+
+// A type alias rather than an interface, deliberately: only aliases get
+// TypeScript's implicit index signature, which is what lets them be
+// passed to query() as a Record.
+export type BitstreamFilters = {
+  lab_id?: number;
+  user_id?: number;
+  sha256?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export const getBitstreams = (filters: BitstreamFilters = {}) =>
+  get<BitstreamPage>(`/api/admin/bitstreams${query(filters)}`);
+// A plain link, not a fetch: the browser's own download handling (file
+// name, save dialog, progress) is what we want here, and the session
+// cookie rides along with the navigation automatically.
+export const bitstreamDownloadUrl = (id: number, scope: "admin" | "instructor" = "admin") =>
+  `/api/${scope}/bitstreams/${id}/download`;
+export const getPlagiarismReport = (labId?: number) =>
+  get<PlagiarismReport>(`/api/admin/plagiarism${query({ lab_id: labId })}`);
+
+// --- instructor panel (same views, scoped to your own groups) ---
+
+export const getInstructorOverview = (days = 365) =>
+  get<AdminOverview>(`/api/instructor/overview${query({ days })}`);
+export const getInstructorUsage = (filters: UsageFilters = {}) =>
+  get<UsagePage>(`/api/instructor/usage${query(filters)}`);
+export const getInstructorUsageDetail = (reservationId: number) =>
+  get<UsageDetail>(`/api/instructor/usage/${reservationId}`);
+export const getInstructorGroups = () => get<Group[]>("/api/instructor/groups");
+export const getInstructorMembers = () => get<GroupMember[]>("/api/instructor/members");
+export const getInstructorBitstreams = (filters: BitstreamFilters = {}) =>
+  get<BitstreamPage>(`/api/instructor/bitstreams${query(filters)}`);
+export const getInstructorPlagiarism = (labId?: number) =>
+  get<PlagiarismReport>(`/api/instructor/plagiarism${query({ lab_id: labId })}`);

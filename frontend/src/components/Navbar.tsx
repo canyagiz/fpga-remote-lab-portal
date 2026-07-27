@@ -34,21 +34,22 @@ export default function Navbar() {
             <Link to="/dashboard" className="font-medium text-muted-foreground hover:text-foreground">
               Dashboard
             </Link>
-            <Link to="/boards" className="font-medium text-muted-foreground hover:text-foreground">
-              Boards
-            </Link>
             <Link to="/calendar" className="font-medium text-muted-foreground hover:text-foreground">
               Calendar
             </Link>
+            {/* One "Admin" entry rather than one per surface - the admin
+                pages carry their own tab bar (components/AdminNav.tsx),
+                so adding a section there no longer means another link in
+                the bar every student also reads. */}
             {user.role === "admin" && (
-              <>
-                <Link to="/admin/users" className="font-medium text-muted-foreground hover:text-foreground">
-                  Admin
-                </Link>
-                <Link to="/admin/fleet" className="font-medium text-muted-foreground hover:text-foreground">
-                  Fleet
-                </Link>
-              </>
+              <Link to="/admin" className="font-medium text-muted-foreground hover:text-foreground">
+                Admin
+              </Link>
+            )}
+            {user.role === "instructor" && (
+              <Link to="/instructor" className="font-medium text-muted-foreground hover:text-foreground">
+                Instructor
+              </Link>
             )}
             <Link
               to="/profile"

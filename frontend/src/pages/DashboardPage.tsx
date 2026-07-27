@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import * as api from "../api/client";
-import { AccessType, LabUsageStat, MyStats, Reservation, ReservationStatus } from "../api/types";
+import { AccessType, Lab, LabStatus, Reservation, ReservationStatus } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { openLabWindow } from "../lib/labWindow";
@@ -16,6 +18,11 @@ const statusVariant: Record<ReservationStatus, "success" | "warning" | "secondar
   completed: "secondary",
 };
 
+const labStatusVariant: Record<LabStatus, "success" | "warning"> = {
+  available: "success",
+  occupied: "warning",
+};
+
 function formatCountdown(ms: number): string {
   const totalSeconds = Math.max(Math.floor(ms / 1000), 0);
   const m = Math.floor(totalSeconds / 60);
@@ -23,145 +30,105 @@ function formatCountdown(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-const CHART_DAYS = 14;
+const pad = (n: number) => String(n).padStart(2, "0");
 
-interface DayBucket {
-  label: string;
-  count: number;
-  isToday: boolean;
+// The date/time inputs hold the user's *local* wall-clock time. A booking
+// must start at least 5 minutes out (enforced server-side too). Default to
+// now + 6 min, not +5: the input only holds whole minutes, so truncating
+// "now" (which has seconds) down to HH:MM already loses up to 59s of the
+// margin - by the time the form is actually submitted, +5 min from the
+// truncated value can land a few seconds under the server's 5-minute
+// floor, forcing the user to bump the time by hand. +6 min keeps at least
+// ~60s of slack after truncation.
+function defaultReservationDateTime() {
+  const t = new Date(Date.now() + 6 * 60 * 1000);
+  return {
+    date: `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`,
+    time: `${pad(t.getHours())}:${pad(t.getMinutes())}`,
+  };
 }
 
-// Sign-in timestamps arrive as tz-aware UTC; bucketing uses the browser's
-// local calendar day (toDateString), consistent with how every other
-// date on the site is shown in local time.
-function bucketLoginsByLocalDay(loginTimes: string[]): DayBucket[] {
-  const counts = new Map<string, number>();
-  for (const iso of loginTimes) {
-    const key = new Date(iso).toDateString();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-
-  const buckets: DayBucket[] = [];
-  for (let i = CHART_DAYS - 1; i >= 0; i--) {
-    const day = new Date();
-    day.setDate(day.getDate() - i);
-    buckets.push({
-      label: day.toLocaleDateString(undefined, { day: "numeric", month: "numeric" }),
-      count: counts.get(day.toDateString()) ?? 0,
-      isToday: i === 0,
-    });
-  }
-  return buckets;
+// Convert the local date/time the user picked into the UTC parts the
+// backend stores and compares against (it works entirely in UTC).
+function localToUtcParts(dateStr: string, timeStr: string) {
+  const local = new Date(`${dateStr}T${timeStr}`);
+  return {
+    date: `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`,
+    time: `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`,
+  };
 }
 
-function LoginChart({ loginTimes }: { loginTimes: string[] }) {
-  const days = bucketLoginsByLocalDay(loginTimes);
-  const max = Math.max(...days.map((d) => d.count), 1);
-  const total = days.reduce((sum, d) => sum + d.count, 0);
-
-  if (total === 0) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        No sign-ins recorded yet - tracking starts from today, so this chart fills in as you use
-        the portal.
-      </p>
-    );
-  }
-
-  return (
-    <div className="pt-4">
-      <div className="flex h-28 items-end gap-1.5">
-        {days.map((d, i) => (
-          <div
-            key={i}
-            className="flex h-full flex-1 items-end"
-            title={`${d.count} sign-in${d.count === 1 ? "" : "s"}`}
-          >
-            <div
-              className={`relative w-full rounded-t ${
-                d.count > 0 ? (d.isToday ? "bg-primary" : "bg-primary/60") : "bg-muted"
-              }`}
-              style={{ height: d.count > 0 ? `${(d.count / max) * 100}%` : "3px" }}
-            >
-              {d.count > 0 && (
-                <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[10px] leading-none text-muted-foreground">
-                  {d.count}
-                </span>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="mt-1 flex gap-1.5">
-        {days.map((d, i) => (
-          <span
-            key={i}
-            className={`flex-1 text-center text-[10px] ${
-              d.isToday ? "font-semibold text-foreground" : "text-muted-foreground"
-            }`}
-          >
-            {/* Every other label is dropped so 14 of them don't collide on
-                narrow screens; today always shows. */}
-            {i % 2 === 1 && !d.isToday ? "" : d.label}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
+// "Available now", or the absolute local time plus a live countdown -
+// e.g. "at 14:32 (in 3m 12s)".
+function formatAvailability(nextAvailableAt: string | null, nowMs: number): string {
+  if (nextAvailableAt === null) return "Available now";
+  const targetMs = new Date(nextAvailableAt).getTime();
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return "Available now";
+  const totalSeconds = Math.floor(diffMs / 1000);
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  const relative = h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m ${s}s` : `${s}s`;
+  const clock = new Date(targetMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return `Available at ${clock} (in ${relative})`;
 }
 
-function LabStatList({ items, emptyText }: { items: LabUsageStat[]; emptyText: string }) {
-  if (items.length === 0) {
-    return <p className="text-sm text-muted-foreground">{emptyText}</p>;
-  }
-  return (
-    <ul className="space-y-2.5">
-      {items.map((s) => (
-        <li key={s.lab_id} className="flex items-center gap-3">
-          {s.image_url ? (
-            <img src={s.image_url} alt="" className="h-9 w-9 rounded-md object-cover" />
-          ) : (
-            <div className="h-9 w-9 rounded-md bg-muted" />
-          )}
-          <span className="flex-1 truncate text-sm font-medium">{s.lab_name}</span>
-          <Badge variant="secondary">
-            {s.session_count} session{s.session_count === 1 ? "" : "s"}
-          </Badge>
-        </li>
-      ))}
-    </ul>
-  );
-}
+// One line of copy under the mode selector, so the difference between the
+// two is spelled out rather than left to the button labels alone.
+const MODE_BLURB: Record<AccessType, string> = {
+  demo: "Run the built-in image-processing experiments with the on-board bitstreams.",
+  lab: "Upload your own .sof/.bit and program it onto the board yourself.",
+};
 
 export default function DashboardPage() {
   const { user } = useAuth();
   const { showError } = useToast();
   const [reservations, setReservations] = useState<Reservation[]>([]);
-  const [stats, setStats] = useState<MyStats | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
+  const [labs, setLabs] = useState<Lab[]>([]);
+  const [busyLabId, setBusyLabId] = useState<number | null>(null);
+  const [schedulingLabId, setSchedulingLabId] = useState<number | null>(null);
+  // Which mode ("demo" | "lab") the user has picked on each card. Until a
+  // mode is chosen the card shows only the two mode buttons; picking one
+  // reveals the Access / Reserve-for-later controls for that mode.
+  const [modeByLab, setModeByLab] = useState<Record<number, AccessType>>({});
+  const { date: defaultDate, time: defaultTime } = defaultReservationDateTime();
+  const [reservationDate, setReservationDate] = useState(defaultDate);
+  const [reservationTime, setReservationTime] = useState(defaultTime);
+
   async function refresh() {
     try {
-      const [myReservations, myStats] = await Promise.all([
-        api.getMyReservations(),
-        api.getMyStats(),
-      ]);
-      setReservations(myReservations);
-      setStats(myStats);
+      setReservations(await api.getMyReservations());
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to load dashboard");
     }
   }
 
+  async function refreshLabs() {
+    try {
+      setLabs(await api.getLabs());
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to load boards");
+    }
+  }
+
   useEffect(() => {
     refresh();
+    refreshLabs();
     // Reservation status changes on its own (scheduled slots activate,
-    // sessions expire) - poll rather than requiring a manual refresh. Kept
-    // tight (the backend's own expiry/access-grace sweep now runs every
-    // 5s - see services/queue.py) so this reflects a change from another
-    // tab/device promptly instead of lagging up to 15s behind it.
-    const interval = setInterval(refresh, 3000);
+    // sessions expire), and someone else's reservation can change a
+    // board's availability at any time - poll rather than requiring a
+    // manual refresh. Kept tight (the backend's own expiry/access-grace
+    // sweep now runs every 5s - see services/queue.py) so this reflects a
+    // change from another tab/device promptly instead of lagging up to
+    // 15s behind it.
+    const interval = setInterval(() => {
+      refresh();
+      refreshLabs();
+    }, 3000);
     return () => clearInterval(interval);
   }, []);
 
@@ -190,7 +157,7 @@ export default function DashboardPage() {
     try {
       // Activates a scheduled reservation whose time has come (or resumes
       // an already-active one) and opens the hardware - no need to visit
-      // the Boards page separately. The mode is the one this reservation
+      // the Boards section separately. The mode is the one this reservation
       // was booked in; access-now keeps the stored mode when it promotes a
       // scheduled slot, so this just mirrors what the board will serve.
       await api.accessNow(labId, mode);
@@ -201,6 +168,47 @@ export default function DashboardPage() {
       showError(err instanceof api.ApiError ? err.message : "Failed to access lab");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  function selectMode(labId: number, mode: AccessType) {
+    setModeByLab((prev) => ({ ...prev, [labId]: mode }));
+  }
+
+  async function handleAccess(lab: Lab, mode: AccessType) {
+    setBusyLabId(lab.id);
+    try {
+      // Claim the board for right now in the chosen mode: activates a
+      // scheduled reservation whose time has come, or starts a fresh
+      // session if the board is free. If it isn't available for us this
+      // instant, access-now throws a 409 whose message we surface as a
+      // toast (no queue, no redirect).
+      await api.accessNow(lab.id, mode);
+      const access = await api.accessLab(lab.id);
+      openLabWindow(lab.id, access.backend_url);
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to access board");
+      // The card's "Available now" was stale by the time this was clicked
+      // (someone else just took the board, or the moment simply passed) -
+      // don't leave it showing the wrong thing until the next 3s poll.
+      await refreshLabs();
+    } finally {
+      setBusyLabId(null);
+    }
+  }
+
+  async function handleSchedule(e: FormEvent, labId: number, mode: AccessType) {
+    e.preventDefault();
+    setBusyLabId(labId);
+    try {
+      const utc = localToUtcParts(reservationDate, reservationTime);
+      await api.makeReservation(labId, utc.date, utc.time, mode);
+      setSchedulingLabId(null);
+      await refresh();
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to reserve");
+    } finally {
+      setBusyLabId(null);
     }
   }
 
@@ -220,19 +228,12 @@ export default function DashboardPage() {
     return true;
   });
 
-  const reservationSummary = stats
-    ? [
-        { label: "Total", value: stats.total_reservations },
-        { label: "Completed", value: stats.completed_count },
-        { label: "Cancelled", value: stats.cancelled_count },
-        { label: "Expired", value: stats.expired_count },
-        { label: "Upcoming", value: stats.upcoming_count },
-      ]
-    : [];
-
   return (
-    <div className="mx-auto max-w-4xl px-6 py-10">
-      <h1 className="text-2xl font-bold tracking-tight">Welcome, {user?.username}</h1>
+    <div className="mx-auto max-w-6xl px-6 py-10">
+      {/* full_name is only set for accounts registered after it became a
+          required field - fall back to username for older accounts that
+          have never filled it in. */}
+      <h1 className="text-2xl font-bold tracking-tight">Welcome, {user?.full_name || user?.username}</h1>
 
       <h2 className="mt-8 mb-3 text-lg font-semibold">My reservations</h2>
       {visible.length === 0 ? (
@@ -328,61 +329,185 @@ export default function DashboardPage() {
         </ul>
       )}
 
-      {stats && (
-        <>
-          <h2 className="mt-10 mb-3 text-lg font-semibold">Your activity</h2>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Labs demoed</CardTitle>
-                <CardDescription>Boards you have run at least one session on</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <LabStatList
-                  items={stats.labs_demoed}
-                  emptyText="Nothing yet - Access a lab to get started."
+      <h2 className="mt-10 mb-1 text-lg font-semibold">Boards</h2>
+      <p className="mb-3 text-sm text-muted-foreground">
+        Pick a board, then choose <span className="font-medium">Demo</span> to run the built-in
+        experiments or <span className="font-medium">Lab</span> to program your own bitstream. You
+        can only use one board at a time.
+      </p>
+
+      <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+        {labs.map((lab) => {
+          const selectedMode = modeByLab[lab.id];
+          return (
+            <Card key={lab.id} className="flex flex-col overflow-hidden pt-0">
+              {lab.image_url && (
+                <img
+                  src={lab.image_url}
+                  alt={lab.name}
+                  className="h-40 w-full border-b border-border bg-white object-contain p-4"
                 />
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Labs completed</CardTitle>
-                <CardDescription>Boards with at least one session finished cleanly</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <LabStatList items={stats.labs_completed} emptyText="No completed sessions yet." />
-              </CardContent>
-            </Card>
-          </div>
-
-          <Card className="mt-4">
-            <CardHeader>
-              <CardTitle className="text-base">Reservations</CardTitle>
-              <CardDescription>Everything you have ever booked, by outcome</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-5 gap-2 max-sm:grid-cols-3">
-                {reservationSummary.map((s) => (
-                  <div key={s.label} className="rounded-lg border p-3 text-center">
-                    <div className="text-2xl font-bold">{s.value}</div>
-                    <div className="text-xs text-muted-foreground">{s.label}</div>
-                  </div>
-                ))}
+              )}
+              <div className="bg-blue-600 px-5 py-3">
+                <h3 className="font-semibold text-white">{lab.name}</h3>
               </div>
-            </CardContent>
-          </Card>
+              <CardContent className="flex flex-1 flex-col gap-4 pt-5">
+                {lab.is_public && (
+                  <div className="flex items-center justify-between gap-2">
+                    <p
+                      className={
+                        "text-sm font-medium " +
+                        (lab.next_available_at === null || new Date(lab.next_available_at).getTime() <= now
+                          ? "text-success"
+                          : "text-muted-foreground")
+                      }
+                    >
+                      {formatAvailability(lab.next_available_at, now)}
+                    </p>
+                    {lab.guide_url && (
+                      <Button size="sm" variant="outline" asChild>
+                        <a href={lab.guide_url} target="_blank" rel="noopener noreferrer">
+                          Go to Guide
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <p className="text-sm text-muted-foreground">{lab.description}</p>
 
-          <Card className="mt-4">
-            <CardHeader>
-              <CardTitle className="text-base">Sign-in activity</CardTitle>
-              <CardDescription>Your daily sign-ins over the last {CHART_DAYS} days</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <LoginChart loginTimes={stats.login_times} />
-            </CardContent>
-          </Card>
-        </>
-      )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={labStatusVariant[lab.status]}>{lab.status}</Badge>
+                  {lab.queue_count > 0 && (
+                    <span className="text-sm text-muted-foreground">{lab.queue_count} in queue</span>
+                  )}
+                </div>
+
+                <div className="mt-auto space-y-3">
+                  {lab.is_public ? (
+                    <>
+                      {/* Step 1: choose the mode. Step 2 (Access / Reserve)
+                          only appears once a mode is picked - see below. */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          variant={selectedMode === "demo" ? "default" : "outline"}
+                          className={selectedMode === "demo" ? "bg-blue-600 hover:bg-blue-700" : ""}
+                          onClick={() => selectMode(lab.id, "demo")}
+                        >
+                          Access Demo
+                        </Button>
+                        <Button
+                          variant={selectedMode === "lab" ? "default" : "outline"}
+                          className={selectedMode === "lab" ? "bg-blue-600 hover:bg-blue-700" : ""}
+                          onClick={() => selectMode(lab.id, "lab")}
+                        >
+                          Access Lab
+                        </Button>
+                      </div>
+
+                      {selectedMode && (
+                        <div className="space-y-2 rounded-md border border-border p-3">
+                          <p className="text-xs text-muted-foreground">{MODE_BLURB[selectedMode]}</p>
+                          <Button
+                            className="w-full bg-blue-600 hover:bg-blue-700"
+                            disabled={busyLabId === lab.id}
+                            onClick={() => handleAccess(lab, selectedMode)}
+                          >
+                            Access
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="w-full"
+                            onClick={() =>
+                              setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
+                            }
+                          >
+                            Reserve for later
+                          </Button>
+
+                          {schedulingLabId === lab.id && (
+                            <form
+                              className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
+                              onSubmit={(e) => handleSchedule(e, lab.id, selectedMode)}
+                            >
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`date-${lab.id}`}>Date</Label>
+                                <Input
+                                  id={`date-${lab.id}`}
+                                  type="date"
+                                  value={reservationDate}
+                                  onChange={(e) => setReservationDate(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`time-${lab.id}`}>Time</Label>
+                                <Input
+                                  id={`time-${lab.id}`}
+                                  type="time"
+                                  value={reservationTime}
+                                  onChange={(e) => setReservationTime(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
+                                Confirm {selectedMode} reservation
+                              </Button>
+                            </form>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <Button
+                      className="w-full"
+                      disabled
+                      title="This board isn't publicly available yet"
+                    >
+                      Coming soon
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex divide-x divide-border border-t border-border pt-3 text-xs">
+                  <details className="flex-1 px-2">
+                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                      Keywords
+                    </summary>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {lab.keywords?.map((k) => (
+                        <Badge key={k} variant="outline">
+                          {k}
+                        </Badge>
+                      ))}
+                    </div>
+                  </details>
+                  <details className="flex-1 px-2">
+                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                      Resources
+                    </summary>
+                    <p className="mt-2 text-muted-foreground">
+                      {lab.status === "available" ? "1 board available" : "Currently in use"}
+                    </p>
+                  </details>
+                  <details className="flex-1 px-2">
+                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                      Features
+                    </summary>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {lab.features?.map((f) => (
+                        <Badge key={f} variant="outline">
+                          {f}
+                        </Badge>
+                      ))}
+                    </div>
+                  </details>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
     </div>
   );
 }

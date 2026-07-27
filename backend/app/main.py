@@ -16,15 +16,21 @@ from app.database import SessionLocal, engine
 from app.models import Lab
 from app.routers import (
     admin,
+    admin_bitstreams,
+    admin_groups,
+    admin_stats,
     auth,
     hardware_proxy,
+    instructor,
     inventory,
+    invitations,
     labs,
     profile,
     provisioning,
     reservations,
     stats,
 )
+from app.services import geoip
 from app.services.admin import sync_all_admin_roles
 from app.services.queue import sweep_expired_reservations, sweep_logged_out_sessions
 
@@ -130,9 +136,16 @@ async def lifespan(app: FastAPI):
         sync_all_admin_roles(_db)
     finally:
         _db.close()
+    # Parse the IP-to-country table off the request path. It takes a few
+    # seconds and is only needed by the admin dashboard's map, so doing it
+    # lazily would put that wait on whichever admin opens the page first;
+    # doing it inline here would add the same wait to every deploy's
+    # startup. A background thread costs neither.
+    warmup_task = asyncio.create_task(asyncio.to_thread(geoip.is_available))
     sweep_task = asyncio.create_task(_expiry_sweep_loop())
     yield
     sweep_task.cancel()
+    warmup_task.cancel()
 
 
 app = FastAPI(title="FPGA Remote Lab", lifespan=lifespan)
@@ -156,6 +169,14 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(labs.router, prefix="/api")
 app.include_router(reservations.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+# Split out of admin.py by subject rather than piled into it: each of
+# these carries its own dependency (require_admin here, require_instructor
+# for the panel below) and its own service layer.
+app.include_router(admin_stats.router, prefix="/api")
+app.include_router(admin_groups.router, prefix="/api")
+app.include_router(admin_bitstreams.router, prefix="/api")
+app.include_router(instructor.router, prefix="/api")
+app.include_router(invitations.router, prefix="/api")
 app.include_router(profile.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")
 # Agents post here with their own bearer token, not a user session -

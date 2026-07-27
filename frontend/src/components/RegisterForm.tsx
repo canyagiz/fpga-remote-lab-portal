@@ -23,6 +23,7 @@ export default function RegisterForm({ onSwitchToLogin, onSuccess }: RegisterFor
   const { showError, showSuccess } = useToast();
   const resendCooldown = useResendCooldown();
   const [username, setUsername] = useState("");
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -82,6 +83,7 @@ export default function RegisterForm({ onSwitchToLogin, onSuccess }: RegisterFor
         username,
         email,
         password,
+        full_name: fullName,
         captcha_answer: sliderX,
         csrf_token: csrfToken,
         website,
@@ -170,6 +172,17 @@ export default function RegisterForm({ onSwitchToLogin, onSuccess }: RegisterFor
           <div className="space-y-1.5">
             <Label htmlFor="username">Username</Label>
             <Input id="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="fullName">Full name</Label>
+            <Input
+              id="fullName"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              maxLength={100}
+              required
+            />
           </div>
 
           <div className="space-y-1.5">

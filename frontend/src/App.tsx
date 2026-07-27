@@ -3,13 +3,18 @@ import AuthDialog from "./components/AuthDialog";
 import Navbar from "./components/Navbar";
 import ProtectedRoute from "./components/ProtectedRoute";
 import { useAuth } from "./context/AuthContext";
+import AdminBitstreamsPage from "./pages/AdminBitstreamsPage";
+import AdminDashboardPage from "./pages/AdminDashboardPage";
+import AdminGroupsPage from "./pages/AdminGroupsPage";
+import AdminUsagePage from "./pages/AdminUsagePage";
 import AdminUsersPage from "./pages/AdminUsersPage";
 import CalendarPage from "./pages/CalendarPage";
 import DashboardPage from "./pages/DashboardPage";
 import FleetGraphPage from "./pages/FleetGraphPage";
 import FleetPage from "./pages/FleetPage";
-import BoardsPage from "./pages/BoardsPage";
 import HomePage from "./pages/HomePage";
+import InstructorPage from "./pages/InstructorPage";
+import InvitePage from "./pages/InvitePage";
 import ProfilePage from "./pages/ProfilePage";
 import UserProfilePage from "./pages/UserProfilePage";
 
@@ -31,17 +36,11 @@ export default function App() {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/boards"
-          element={
-            <ProtectedRoute>
-              <BoardsPage />
-            </ProtectedRoute>
-          }
-        />
-        {/* Old path kept as a redirect so existing links/bookmarks and the
-            hardware container's back-URL still land somewhere valid. */}
-        <Route path="/labs" element={<Navigate to="/boards" replace />} />
+        {/* Boards now live inline on the dashboard, under "My reservations" -
+            both paths are kept as redirects so existing links/bookmarks and
+            the hardware container's back-URL still land somewhere valid. */}
+        <Route path="/boards" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/labs" element={<Navigate to="/dashboard" replace />} />
         <Route
           path="/calendar"
           element={
@@ -90,6 +89,51 @@ export default function App() {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/admin/usage"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminUsagePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/groups"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminGroupsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/bitstreams"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminBitstreamsPage />
+            </ProtectedRoute>
+          }
+        />
+        {/* Listed after the more specific /admin/* routes above so it
+            matches only the bare path. */}
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminDashboardPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/instructor"
+          element={
+            <ProtectedRoute staffOnly>
+              <InstructorPage />
+            </ProtectedRoute>
+          }
+        />
+        {/* Public on purpose: the whole point of an invitation link is
+            that it works for someone who has no account yet. */}
+        <Route path="/invite/:token" element={<InvitePage />} />
         <Route path="*" element={<Navigate to={user ? "/dashboard" : "/"} replace />} />
       </Routes>
       <AuthDialog />

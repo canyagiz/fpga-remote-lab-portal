@@ -10,6 +10,15 @@ __pycache__/
 *.db
 *.sqlite
 
+# Uploaded bitstreams (see backend/app/services/bitstreams.py). Real
+# student submissions - they belong on the server that received them, not
+# in version control.
+backend/bitstream_archive/
+
+# Third-party data installed by deploy/fetch_geoip_db.py - megabytes of
+# IP-to-country ranges with their own monthly release cadence.
+backend/data/
+
 # Node / frontend
 node_modules/
 dist/

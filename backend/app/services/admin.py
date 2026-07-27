@@ -48,9 +48,21 @@ def sync_user_role(db: Session, user: User) -> bool:
     promotes: the allowlist (config UNION table) is authoritative, so a
     user whose grant was revoked drops back to `user` the next time this
     runs for them.
+
+    `instructor` is the exception, and has to be: it is granted by hand
+    (see routers/admin.py::set_member_role) and has no entry in any email
+    allowlist, so treating this function as authoritative over it would
+    demote every instructor on their next login - and again on every
+    startup, via sync_all_admin_roles. Revoking an instructor is done
+    explicitly through the same endpoint that grants it.
     """
     should_be_admin = is_admin_email(db, user.email)
-    target = UserRole.admin if should_be_admin else UserRole.user
+    if should_be_admin:
+        target = UserRole.admin
+    elif user.role is UserRole.instructor:
+        target = UserRole.instructor
+    else:
+        target = UserRole.user
     if user.role != target:
         user.role = target
         return True

@@ -17,7 +17,7 @@ def captcha_target_x(client):
     return session["captcha_result"]
 
 
-def register(client, username, email, password="Password123"):
+def register(client, username, email, password="Password123", full_name=None, invitation_token=None):
     csrf = client.get("/api/auth/csrf-token").json()["token"]
     client.get("/api/auth/captcha")
     answer = captcha_target_x(client)
@@ -28,9 +28,14 @@ def register(client, username, email, password="Password123"):
             "username": username,
             "email": email,
             "password": password,
+            # full_name is now required by register() - default to a
+            # derived value so the ~140 existing call sites that don't
+            # care about it don't all need updating individually.
+            "full_name": full_name if full_name is not None else username.capitalize(),
             "captcha_answer": answer,
             "csrf_token": csrf,
             "website": "",
+            "invitation_token": invitation_token,
         },
     )
     assert response.status_code == 200, response.text

@@ -7,29 +7,54 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Reservation, ReservationStatus
+from app.models import Lab, Reservation, ReservationStatus, User
 from app.services.availability import ACCESS_GRACE_PERIOD
 from app.services import deployments
+from app.services import quota as quota_service
 from app.services.weblab import close_weblab_session, is_weblab_session_finished
 
 logger = logging.getLogger("fpga_remote_lab")
 
 
 def renumber_queue(db: Session, lab_id: int) -> None:
-    """Recompute queue_position for a lab's pending reservations, in the
-    order they were created, closing any gaps.
+    """Recompute queue_position for a lab's pending reservations, closing
+    any gaps.
 
     The old repo set queue_position once when a reservation was created and
     never touched it again, so the person in position 1 waited forever once
     position 0 finished. This function is the fix: call it after any
     reservation leaves the `pending` queue (cancelled, completed, expired,
     or promoted to active).
+
+    Order is (quota priority, then arrival). Priority only ever comes from
+    a group quota an admin granted (see services/quota.py); with none
+    granted every user resolves to the same DEFAULT_PRIORITY and this is
+    exactly the first-come-first-served ordering it has always been. That
+    matters: the queue must not start behaving differently the moment this
+    ships, only once someone deliberately grants a priority.
     """
     pending = db.scalars(
         select(Reservation)
         .where(Reservation.lab_id == lab_id, Reservation.status == ReservationStatus.pending)
         .order_by(Reservation.created_at)
     ).all()
+    if not pending:
+        return
+
+    lab = db.get(Lab, lab_id)
+    priorities: dict[int, int] = {}
+    for reservation in pending:
+        if reservation.user_id in priorities:
+            continue
+        user = db.get(User, reservation.user_id)
+        if user is None or lab is None:
+            priorities[reservation.user_id] = quota_service.DEFAULT_PRIORITY
+        else:
+            priorities[reservation.user_id] = quota_service.resolve(db, user, lab).priority
+
+    # Stable sort over a list already ordered by created_at, so equal
+    # priorities keep their arrival order rather than being reshuffled.
+    pending.sort(key=lambda reservation: priorities[reservation.user_id])
 
     for index, reservation in enumerate(pending):
         reservation.queue_position = index

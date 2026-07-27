@@ -2,7 +2,7 @@ import logging
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,12 +10,15 @@ from app.database import get_db
 from app.deps import require_admin
 from app.models import (
     AdminEmail,
+    Group,
     Lab,
     Reservation,
     ReservationStatus,
     User,
     UserProfile,
     UserRole,
+    group_instructors,
+    user_groups,
 )
 from app.schemas import (
     AdminEntry,
@@ -25,8 +28,10 @@ from app.schemas import (
     GrantAdminRequest,
     MessageOut,
     ProfileOut,
+    SetRoleRequest,
 )
 from app.services.admin import is_admin_email, is_root_admin_email, sync_user_role
+from app.services import bitstreams as bitstream_service
 from app.services import deployments
 from app.services.weblab import close_weblab_session
 
@@ -115,6 +120,19 @@ def member_detail(user_id: int, db: Session = Depends(get_db)):
         for r, lab_name in rows
     ]
 
+    group_names = db.scalars(
+        select(Group.name)
+        .join(user_groups, user_groups.c.group_id == Group.id)
+        .where(user_groups.c.user_id == user_id)
+        .order_by(Group.name)
+    ).all()
+    taught_names = db.scalars(
+        select(Group.name)
+        .join(group_instructors, group_instructors.c.group_id == Group.id)
+        .where(group_instructors.c.user_id == user_id)
+        .order_by(Group.name)
+    ).all()
+
     return AdminUserDetail(
         id=user.id,
         username=user.username,
@@ -124,7 +142,40 @@ def member_detail(user_id: int, db: Session = Depends(get_db)):
         is_root_admin=is_root_admin_email(user.email),
         profile=profile_out,
         reservations=reservations,
+        groups=list(group_names),
+        teaches=list(taught_names),
     )
+
+
+@router.post("/users/{user_id}/role", response_model=MessageOut)
+def set_member_role(user_id: int, payload: SetRoleRequest, db: Session = Depends(get_db)):
+    """Promote a member to instructor, or put them back to plain user.
+
+    Admin is deliberately not settable here. That role is derived from the
+    email allowlist (config root admins UNION the admin_emails table) and
+    re-synced on every login and every startup, so writing it into the
+    role column directly would be undone the next time sync_user_role ran
+    - grant it through POST /admin/admins instead.
+    """
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if is_admin_email(db, user.email):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This account is an admin - revoke its admin grant first",
+        )
+
+    if payload.role is UserRole.user:
+        # Teaching assignments go with the role. Leaving them behind would
+        # mean the next call to add_instructors (or a glance at the group
+        # page) silently makes them an instructor again.
+        db.execute(delete(group_instructors).where(group_instructors.c.user_id == user_id))
+
+    user.role = payload.role
+    db.commit()
+    return MessageOut(success=True, message=f"{user.username} is now {payload.role.value}")
 
 
 @router.delete("/users/{user_id}", response_model=MessageOut)
@@ -156,6 +207,10 @@ def delete_member(
 
     if force:
         reservations = db.scalars(select(Reservation).where(Reservation.user_id == user_id)).all()
+        # Archived bitstreams cascade away with the reservations, but the
+        # files they point at are on disk and the database cannot unlink
+        # those - so they go first, while the rows still say where they are.
+        bitstream_service.delete_files_for_reservations(db, [r.id for r in reservations])
         for reservation in reservations:
             if reservation.status == ReservationStatus.active and reservation.weblab_session_url:
                 try:
