@@ -425,6 +425,82 @@ class Device(Base):
     )
 
 
+class ShuttleUpdateStatus(str, enum.Enum):
+    pending = "pending"
+    running = "running"
+    succeeded = "succeeded"
+    failed = "failed"
+
+
+class ShuttleRepoStatus(Base):
+    """How far one shuttle's checkout of one named repo is from GitHub.
+
+    Upserted wholesale on every agent report - there is nothing here
+    worth keeping history of, only "what is true right now", so this is
+    a cache of the agent's last check rather than a log. See
+    services/fleet_updates.py.
+    """
+
+    __tablename__ = "shuttle_repo_statuses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shuttle_id: Mapped[int] = mapped_column(ForeignKey("shuttles.id", ondelete="CASCADE"))
+    # Matches the agent's own [repo:<name>] section name (e.g. "hardware",
+    # "agent") - free-form, not an Enum, for the same reason Device.kind
+    # is: the vocabulary belongs to the agent, which is allowed to define
+    # repos the master has never heard of.
+    name: Mapped[str] = mapped_column(String(64))
+    current_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    remote_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    commits_behind: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Set when the agent's own check failed (SSH unreachable, git error) -
+    # kept distinct from commits_behind=None ("never checked"), so the
+    # Fleet page can tell a stale-but-known state apart from an active
+    # fault worth an admin's attention.
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    shuttle: Mapped["Shuttle"] = relationship()
+
+    __table_args__ = (UniqueConstraint("shuttle_id", "name", name="uq_shuttle_repo_status"),)
+
+
+class ShuttleUpdateCommand(Base):
+    """One "pull and apply" instruction an admin queued for a shuttle.
+
+    The master never connects to a shuttle - every shuttle only ever
+    connects out to report (see routers/inventory.py). This row is how an
+    admin's click reaches the agent anyway: it rides inside the response
+    to that shuttle's own next report as long as status is still
+    'pending' (see services/fleet_updates.py::pending_commands_for), and
+    the agent's OWN later report carries the result back, which is what
+    moves this row to 'succeeded'/'failed'.
+    """
+
+    __tablename__ = "shuttle_update_commands"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shuttle_id: Mapped[int] = mapped_column(ForeignKey("shuttles.id", ondelete="CASCADE"), index=True)
+    repo_name: Mapped[str] = mapped_column(String(64))
+    status: Mapped[ShuttleUpdateStatus] = mapped_column(
+        Enum(ShuttleUpdateStatus), default=ShuttleUpdateStatus.pending
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Set the moment this command is handed to the agent in a report
+    # response - not when the admin clicked, and not when the agent
+    # actually finishes - so "running" can be timed out and treated as
+    # stalled if no result ever follows (see fleet_updates.py).
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    output_tail: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    shuttle: Mapped["Shuttle"] = relationship()
+    created_by: Mapped["User | None"] = relationship()
+
+
 class FpgaFamily(str, enum.Enum):
     cyclone_iv = "cyclone_iv"
     cyclone_v = "cyclone_v"
@@ -923,6 +999,10 @@ class Announcement(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(150))
+    # Markdown - rendered on the detail page, so a title (# heading),
+    # links and embedded images (via standard ![]() syntax pointing at an
+    # absolute URL, e.g. this same announcement's own /image endpoint)
+    # all work without any extra field for them.
     body: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -931,3 +1011,8 @@ class Announcement(Base):
     created_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Just the stored filename ("7.jpg"), never a full URL - the frontend
+    # always fetches it from GET /announcements/{id}/image, so this can
+    # move disk location or storage backend without touching a single
+    # stored row. None means no cover image.
+    image_filename: Mapped[str | None] = mapped_column(String(20), nullable=True)

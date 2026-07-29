@@ -21,6 +21,7 @@ import {
   ProvisionRequest,
   Shuttle,
   ShuttleEnrolled,
+  ShuttleRepoStatus,
   UnclaimedDevice,
   AccessType,
   AddMembersResult,
@@ -101,6 +102,24 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (response.status === 204) {
     return undefined as T;
+  }
+  return response.json() as Promise<T>;
+}
+
+// Same error handling as request() above, minus the forced JSON
+// Content-Type header - the browser sets its own multipart boundary for
+// a FormData body, and overriding it here would break the upload.
+async function postForm<T>(path: string, form: FormData): Promise<T> {
+  const response = await fetch(path, { method: "POST", credentials: "same-origin", body: form });
+  if (!response.ok) {
+    let detail: string = response.statusText;
+    try {
+      const body = await response.json();
+      detail = extractErrorMessage(body.detail, detail);
+    } catch {
+      // Response body wasn't JSON - fall back to the status text above.
+    }
+    throw new ApiError(response.status, detail);
   }
   return response.json() as Promise<T>;
 }
@@ -210,6 +229,8 @@ export const setShuttleAddress = (id: number, address: string) =>
   put<Shuttle>(`/api/admin/fleet/shuttles/${id}/address`, { address });
 export const deleteShuttle = (id: number) =>
   del<MessageResponse>(`/api/admin/fleet/shuttles/${id}`);
+export const triggerRepoUpdate = (shuttleId: number, repoName: string) =>
+  post<ShuttleRepoStatus>(`/api/admin/fleet/shuttles/${shuttleId}/repos/${repoName}/update`);
 
 export const getFleetDevices = (opts: { includeAbsent?: boolean; shuttleId?: number } = {}) => {
   const params = new URLSearchParams();
@@ -544,8 +565,35 @@ export const getInstructorPlagiarism = (labId?: number) =>
 
 export const getAnnouncements = () => get<Announcement[]>("/api/announcements");
 export const getAllAnnouncements = () => get<Announcement[]>("/api/announcements/admin");
-export const createAnnouncement = (data: { title: string; body: string; is_active?: boolean }) =>
-  post<Announcement>("/api/announcements/admin", data);
+export const getAnnouncement = (id: number) => get<Announcement>(`/api/announcements/${id}`);
+export const announcementImageUrl = (id: number) => `/api/announcements/${id}/image`;
+
+// Either type a title+body, or attach a .md file (title left blank -
+// its leading "# Heading" line becomes the title) - see
+// routers/announcements.py::create_announcement for why this is one
+// call rather than two.
+export const createAnnouncement = (data: {
+  title?: string;
+  body?: string;
+  is_active?: boolean;
+  mdFile?: File;
+  image?: File;
+}) => {
+  const form = new FormData();
+  if (data.title) form.append("title", data.title);
+  if (data.body) form.append("body", data.body);
+  form.append("is_active", String(data.is_active ?? true));
+  if (data.mdFile) form.append("md_file", data.mdFile);
+  if (data.image) form.append("image", data.image);
+  return postForm<Announcement>("/api/announcements/admin", form);
+};
+
+export const uploadAnnouncementImage = (id: number, image: File) => {
+  const form = new FormData();
+  form.append("image", image);
+  return postForm<Announcement>(`/api/announcements/admin/${id}/image`, form);
+};
+
 export const updateAnnouncement = (
   id: number,
   data: Partial<{ title: string; body: string; is_active: boolean }>,

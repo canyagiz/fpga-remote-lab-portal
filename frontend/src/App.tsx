@@ -5,6 +5,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import { useAuth } from "./context/AuthContext";
 import AdminBitstreamsPage from "./pages/AdminBitstreamsPage";
 import AdminAnnouncementsPage from "./pages/AdminAnnouncementsPage";
+import AnnouncementDetailPage from "./pages/AnnouncementDetailPage";
 import AdminObjectivesPage from "./pages/AdminObjectivesPage";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import AdminGroupsPage from "./pages/AdminGroupsPage";
@@ -30,6 +31,14 @@ export default function App() {
       <Navbar />
       <Routes>
         <Route path="/" element={<HomePage />} />
+        <Route
+          path="/announcements/:id"
+          element={
+            <ProtectedRoute>
+              <AnnouncementDetailPage />
+            </ProtectedRoute>
+          }
+        />
         <Route
           path="/dashboard"
           element={

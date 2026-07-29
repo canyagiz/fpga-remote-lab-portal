@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     # working directory, the same convention as the sqlite fallback above.
     # Sized for reality: a few thousand .sof files at a few MB each.
     bitstream_archive_dir: str = "./bitstream_archive"
+    # Cover images uploaded for landing-page announcements.
+    announcement_media_dir: str = "./announcement_media"
     # Refuse to buffer anything larger than this while proxying an upload.
     # The hardware containers enforce their own, tighter limits (8 MB for
     # Quartus .sof, 16 MB for the Arty .bit); this one only exists so a

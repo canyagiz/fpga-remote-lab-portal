@@ -7,6 +7,7 @@ import PartnersMarquee from "../components/PartnersMarquee";
 import { useAuth } from "../context/AuthContext";
 import * as api from "../api/client";
 import { Announcement } from "../api/types";
+import { Megaphone } from "lucide-react";
 
 export default function HomePage() {
   const { user } = useAuth();
@@ -44,17 +45,35 @@ export default function HomePage() {
       {/* Only rendered once there is something to say - an empty
           announcements list leaves no trace on the page. */}
       {announcements.length > 0 && (
-        <section className="space-y-3 pb-10">
-          {announcements.map((a) => (
-            <Card key={a.id} className="border-l-4 border-l-primary">
-              <CardHeader>
-                <CardTitle className="text-base">{a.title}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="whitespace-pre-line text-sm text-muted-foreground">{a.body}</p>
-              </CardContent>
-            </Card>
-          ))}
+        <section className="pb-10">
+          <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
+            <Megaphone className="h-5 w-5 text-primary" />
+            Announcements
+          </h2>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+            {announcements.map((a) => (
+              <Link key={a.id} to={`/announcements/${a.id}`} className="group block">
+                <Card className="h-full overflow-hidden transition-shadow hover:shadow-md">
+                  <div className="aspect-square w-full overflow-hidden bg-muted">
+                    {a.has_image ? (
+                      <img
+                        src={api.announcementImageUrl(a.id)}
+                        alt=""
+                        className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center">
+                        <Megaphone className="h-8 w-8 text-muted-foreground/40" />
+                      </div>
+                    )}
+                  </div>
+                  <CardContent className="p-3">
+                    <p className="line-clamp-2 text-sm font-medium">{a.title}</p>
+                  </CardContent>
+                </Card>
+              </Link>
+            ))}
+          </div>
         </section>
       )}
 

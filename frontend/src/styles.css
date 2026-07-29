@@ -96,6 +96,48 @@
 }
 
 @layer utilities {
+  /* Minimal styling for MarkdownView's rendered output - no Tailwind
+     typography plugin installed, and this is the only place raw
+     marked() HTML gets injected, so a handful of rules here beats
+     pulling in a whole plugin for one component. */
+  .markdown-body :where(h1, h2, h3) {
+    font-weight: 600;
+    margin-top: 1.25em;
+    margin-bottom: 0.5em;
+  }
+  .markdown-body :where(h1) { font-size: 1.5em; }
+  .markdown-body :where(h2) { font-size: 1.25em; }
+  .markdown-body :where(h3) { font-size: 1.1em; }
+  .markdown-body :where(p, ul, ol) {
+    margin-top: 0.75em;
+    margin-bottom: 0.75em;
+    line-height: 1.6;
+  }
+  .markdown-body :where(ul, ol) { padding-left: 1.5em; }
+  .markdown-body :where(ul) { list-style: disc; }
+  .markdown-body :where(ol) { list-style: decimal; }
+  .markdown-body :where(a) {
+    color: var(--primary);
+    text-decoration: underline;
+  }
+  .markdown-body :where(img) {
+    max-width: 100%;
+    border-radius: 0.5rem;
+    margin-top: 0.75em;
+    margin-bottom: 0.75em;
+  }
+  .markdown-body :where(code) {
+    background: var(--muted);
+    padding: 0.15em 0.4em;
+    border-radius: 0.25rem;
+    font-size: 0.9em;
+  }
+  .markdown-body :where(blockquote) {
+    border-left: 3px solid var(--border);
+    padding-left: 1em;
+    color: var(--muted-foreground);
+  }
+
   .partners-marquee-track {
     animation: marquee 28s linear infinite;
   }

@@ -182,6 +182,17 @@ export interface AdminEntry {
 // is what a lab requires, and a "deployment" binds a catalogue entry to
 // a real board.
 
+export interface ShuttleRepoStatus {
+  name: string;
+  current_commit: string | null;
+  remote_commit: string | null;
+  commits_behind: number | null;
+  error: string | null;
+  checked_at: string;
+  // None when nothing is queued or in flight for this repo right now.
+  update_status: string | null;
+}
+
 export interface Shuttle {
   id: number;
   name: string;
@@ -196,6 +207,7 @@ export interface Shuttle {
   // Derived per request, never stored - "online" | "offline" | "never_reported".
   status: string;
   device_count: number;
+  repos: ShuttleRepoStatus[];
 }
 
 export interface ShuttleEnrolled {
@@ -773,4 +785,5 @@ export interface Announcement {
   body: string;
   is_active: boolean;
   created_at: string;
+  has_image: boolean;
 }

@@ -501,6 +501,28 @@ class AgentVideoDevice(BaseModel):
     has_signal: bool | None = None
 
 
+class AgentRepoStatus(BaseModel):
+    """Matches agent/model.py's RepoStatus on the agent side exactly -
+    this IS the wire format, not a coincidence."""
+
+    name: str = Field(max_length=64)
+    checked_at: str = Field(max_length=64)
+    current_commit: str | None = Field(default=None, max_length=64)
+    remote_commit: str | None = Field(default=None, max_length=64)
+    commits_behind: int | None = None
+    error: str | None = Field(default=None, max_length=500)
+
+
+class AgentUpdateResult(BaseModel):
+    """Matches agent/model.py's RepoUpdateResult on the agent side."""
+
+    name: str = Field(max_length=64)
+    command_id: int
+    status: str = Field(max_length=16)
+    output_tail: str = Field(default="", max_length=4000)
+    finished_at: str | None = Field(default=None, max_length=64)
+
+
 class AgentReport(BaseModel):
     # Agents and the master are deliberately allowed to run different
     # versions, so unknown extra fields are ignored rather than rejected
@@ -515,6 +537,19 @@ class AgentReport(BaseModel):
     devices: list[AgentDevice] = Field(default_factory=list, max_length=64)
     video: list[AgentVideoDevice] = Field(default_factory=list, max_length=64)
     warnings: list[str] = Field(default_factory=list, max_length=64)
+    # Both empty for an agent with no [repo:*] configured, or an older
+    # agent build that predates this field entirely (pydantic defaults
+    # them in, so a report missing these keys is not a validation error).
+    repos: list[AgentRepoStatus] = Field(default_factory=list, max_length=16)
+    update_results: list[AgentUpdateResult] = Field(default_factory=list, max_length=16)
+
+
+class AgentCommandOut(BaseModel):
+    """One pending instruction handed back to the agent in the very
+    report response it just sent - see services/fleet_updates.py."""
+
+    id: int
+    repo: str = Field(max_length=64)
 
 
 class AgentReportAccepted(BaseModel):
@@ -525,6 +560,10 @@ class AgentReportAccepted(BaseModel):
     # skew, a device it had to drop. Returned so the agent can log it
     # rather than the finding dying in a server log nobody reads.
     notices: list[str] = Field(default_factory=list)
+    # Pending update commands for this shuttle, if any - the one place
+    # the master ever tells an agent to do something, since the agent
+    # never accepts an inbound connection. See services/fleet_updates.py.
+    commands: list[AgentCommandOut] = Field(default_factory=list)
 
 
 class DeviceOut(BaseModel):
@@ -547,6 +586,21 @@ class DeviceOut(BaseModel):
     last_seen_at: datetime
 
 
+class ShuttleRepoStatusOut(BaseModel):
+    model_config = {"from_attributes": True}
+
+    name: str
+    current_commit: str | None
+    remote_commit: str | None
+    commits_behind: int | None
+    error: str | None
+    checked_at: datetime
+    # None when nothing is queued or in flight for this repo right now -
+    # the Fleet page's whole reason for existing: an admin should never
+    # need to guess whether a click already landed.
+    update_status: str | None = None
+
+
 class ShuttleOut(BaseModel):
     model_config = {"from_attributes": True}
 
@@ -565,6 +619,7 @@ class ShuttleOut(BaseModel):
     # enough. See services/inventory.py::shuttle_status.
     status: str
     device_count: int
+    repos: list[ShuttleRepoStatusOut] = Field(default_factory=list)
 
 
 class CreateShuttleRequest(BaseModel):
@@ -1394,12 +1449,6 @@ class ReservationEventOut(BaseModel):
     created_at: datetime
 
 
-class AnnouncementCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=150)
-    body: str = Field(min_length=1)
-    is_active: bool = True
-
-
 class AnnouncementUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=150)
     body: str | None = Field(default=None, min_length=1)
@@ -1412,8 +1461,9 @@ class AnnouncementOut(BaseModel):
     body: str
     is_active: bool
     created_at: datetime
-
-    model_config = {"from_attributes": True}
+    # Never the stored filename itself - just whether GET
+    # /announcements/{id}/image has something to serve.
+    has_image: bool
 
 
 # Both of these reference a model defined further down the file, so their
