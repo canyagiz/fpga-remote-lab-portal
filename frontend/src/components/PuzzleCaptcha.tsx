@@ -34,7 +34,12 @@ export default function PuzzleCaptcha({
   onReload,
 }: PuzzleCaptchaProps) {
   return (
-    <div style={{ width: canvasWidth }}>
+    // w-full + max-width (rather than a hard pixel width) lets the whole
+    // puzzle shrink to fit a narrower dialog/viewport instead of forcing
+    // horizontal overflow; aspect-ratio keeps the shrunk box proportional
+    // to the real canvas so the percentage-based children below (which
+    // scale with it) stay geometrically correct at any size.
+    <div className="w-full" style={{ maxWidth: canvasWidth }}>
       <div className="flex items-center justify-between">
         <p className="text-xs text-muted-foreground">Slide the piece into the gap</p>
         {onReload && (
@@ -49,8 +54,8 @@ export default function PuzzleCaptcha({
         )}
       </div>
       <div
-        className="relative mt-1.5 overflow-hidden rounded-md border border-border bg-muted"
-        style={{ width: canvasWidth, height: canvasHeight }}
+        className="relative mt-1.5 w-full overflow-hidden rounded-md border border-border bg-muted"
+        style={{ aspectRatio: `${canvasWidth} / ${canvasHeight}` }}
       >
         <img
           src={backgroundImage}
@@ -63,7 +68,12 @@ export default function PuzzleCaptcha({
           alt=""
           draggable={false}
           className="pointer-events-none absolute select-none drop-shadow-md"
-          style={{ left: value, top: pieceTop, width: pieceWidth, height: pieceHeight }}
+          style={{
+            left: `${(value / canvasWidth) * 100}%`,
+            top: `${(pieceTop / canvasHeight) * 100}%`,
+            width: `${(pieceWidth / canvasWidth) * 100}%`,
+            height: `${(pieceHeight / canvasHeight) * 100}%`,
+          }}
         />
         <input
           type="range"

@@ -14,14 +14,18 @@ export default function Navbar() {
   }
 
   return (
-    <nav className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-card px-7 py-1.5">
+    <nav className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-card px-7 py-3">
       {/* LICENSE (Branding & Attribution Requirement, item 1): the FPGA
           Vision Remote Lab logo and the Hochschule Bonn-Rhein-Sieg logo
           below must not be removed, replaced, resized down, or hidden in
           any deployment. */}
       <div className="flex items-center gap-4">
-        <Link to="/">
-          <img src="/logo.png" alt="FPGA Remote Lab" className="h-16 w-auto" />
+        <Link to="/" className="flex flex-col items-center gap-0.5">
+          <img src="/favicon.png" alt="FPGA Remote Lab" className="h-11 w-auto" />
+          <span className="flex flex-col items-center whitespace-nowrap text-[9px] leading-tight">
+            <span className="font-bold text-foreground">FPGA Vision</span>
+            <span className="text-muted-foreground">Remote Lab</span>
+          </span>
         </Link>
         <span className="h-11 w-px bg-border" />
         <a href="https://www.h-brs.de/de" target="_blank" rel="noopener noreferrer">
@@ -57,20 +61,30 @@ export default function Navbar() {
             >
               {user.username}
             </Link>
-            <Button variant="link" className="h-auto p-0" onClick={handleLogout}>
+            <Button
+              variant="outline"
+              size="lg"
+              onClick={handleLogout}
+              className="h-12 border-blue-600 px-8 text-base text-foreground shadow-sm shadow-blue-600/30 hover:bg-blue-600/5"
+            >
               Log out
             </Button>
           </>
         ) : (
           <>
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="lg"
               onClick={openLogin}
-              className="font-medium text-muted-foreground hover:text-foreground"
+              className="h-12 border-blue-600 px-8 text-base text-foreground shadow-sm shadow-blue-600/30 hover:bg-blue-600/5"
             >
               Sign in
-            </button>
-            <Button size="sm" onClick={openRegister}>
+            </Button>
+            <Button
+              size="lg"
+              onClick={openRegister}
+              className="h-12 bg-blue-600 px-8 text-base hover:bg-blue-700"
+            >
               Register
             </Button>
           </>

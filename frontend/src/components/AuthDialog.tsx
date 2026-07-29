@@ -10,7 +10,11 @@ export default function AuthDialog() {
 
   return (
     <Dialog open={mode !== null} onOpenChange={(open) => !open && close()}>
-      <DialogContent>
+      {/* Scoped to just this dialog (not the app-wide --primary/--ring
+          tokens) so the sign-in/register forms match the blue used
+          elsewhere (navbar, board banners) without recoloring every
+          other primary-colored button/link/focus-ring in the app. */}
+      <DialogContent className="[--primary:#2563eb] [--ring:#2563eb]">
         {mode === "login" && (
           <LoginForm
             onSuccess={() => {
