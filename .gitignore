@@ -27,3 +27,6 @@ dist/
 # Editor
 .vscode/
 .idea/
+
+# Backups
+*.bak
