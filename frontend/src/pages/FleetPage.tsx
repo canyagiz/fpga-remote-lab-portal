@@ -22,6 +22,7 @@ import {
   ScanResult,
   SerialCollision,
   Shuttle,
+  ShuttleRepoStatus,
   UnclaimedDevice,
 } from "../api/types";
 import { useToast } from "../context/ToastContext";
@@ -63,6 +64,56 @@ function StatusBadge({ status }: { status: string }) {
   if (status === "online") return <Badge variant="success">online</Badge>;
   if (status === "offline") return <Badge variant="destructive">offline</Badge>;
   return <Badge variant="outline">awaiting first report</Badge>;
+}
+
+/** One repo's status + action, for one shuttle row. Compact by design -
+ * the table already has several columns, so this is a label, a small
+ * badge, and (only when there's something to do) one button. */
+function RepoStatusCell({
+  repo,
+  busy,
+  onUpdate,
+}: {
+  repo: ShuttleRepoStatus;
+  busy: boolean;
+  onUpdate: () => void;
+}) {
+  if (repo.update_status === "pending" || repo.update_status === "running") {
+    return (
+      <div className="text-xs">
+        <span className="font-medium">{repo.name}</span>{" "}
+        <Badge variant="outline">{repo.update_status === "pending" ? "queued" : "updating…"}</Badge>
+      </div>
+    );
+  }
+
+  const behind = repo.commits_behind;
+  return (
+    <div className="flex items-center gap-1.5 text-xs">
+      <span className="font-medium">{repo.name}</span>
+      {repo.error ? (
+        <Badge variant="destructive" title={repo.error}>
+          check failed
+        </Badge>
+      ) : behind === null ? (
+        <Badge variant="outline">not checked yet</Badge>
+      ) : behind === 0 ? (
+        <Badge variant="success">up to date</Badge>
+      ) : (
+        <>
+          <Badge variant="warning">{behind} behind</Badge>
+          <Button size="sm" variant="secondary" className="h-6 px-2" disabled={busy} onClick={onUpdate}>
+            Update
+          </Button>
+        </>
+      )}
+      {repo.update_status === "failed" && (
+        <Badge variant="destructive" title={repo.error ?? undefined}>
+          last update failed
+        </Badge>
+      )}
+    </div>
+  );
 }
 
 function RequirementBadge({ status }: { status: string }) {
@@ -199,6 +250,29 @@ export default function FleetPage() {
       await refresh();
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to rotate token");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleTriggerUpdate(shuttle: Shuttle, repoName: string) {
+    // Every board on a shuttle sharing one docker image (true today for
+    // cx/civ/cv on fpga-lab:latest) means a "hardware" update restarts
+    // all of them, not just the one whose repo change prompted this -
+    // said here, once, rather than assuming the admin already knows.
+    const message =
+      repoName === "hardware"
+        ? `Update ${shuttle.name}'s hardware repo? This rebuilds and restarts every board service on this shuttle - including any with a student mid-session.`
+        : `Update ${shuttle.name}'s ${repoName} repo? The agent restarts itself to apply it.`;
+    if (!confirm(message)) return;
+
+    setBusy(`update-${shuttle.id}-${repoName}`);
+    try {
+      await api.triggerRepoUpdate(shuttle.id, repoName);
+      showSuccess(`Update queued - ${shuttle.name}'s agent will pick it up on its next report`);
+      await refresh();
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to queue the update");
     } finally {
       setBusy(null);
     }
@@ -683,13 +757,14 @@ export default function FleetPage() {
                           <TableHead>Address</TableHead>
                           <TableHead>Devices</TableHead>
                           <TableHead>Agent</TableHead>
+                          <TableHead>Repos</TableHead>
                           <TableHead>Last report</TableHead>
                           <TableHead />
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {shuttles.length === 0 ? (
-                          <EmptyRow colSpan={7}>No shuttles yet. Enrol one below, then install the agent on it.</EmptyRow>
+                          <EmptyRow colSpan={8}>No shuttles yet. Enrol one below, then install the agent on it.</EmptyRow>
                         ) : (
                           shuttles.map((s) => (
                             <TableRow key={s.id}>
@@ -710,6 +785,22 @@ export default function FleetPage() {
                               </TableCell>
                               <TableCell>{s.device_count}</TableCell>
                               <TableCell className="text-muted-foreground">{s.agent_version ?? "—"}</TableCell>
+                              <TableCell>
+                                {s.repos.length === 0 ? (
+                                  <span className="text-xs text-muted-foreground">none configured</span>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {s.repos.map((repo) => (
+                                      <RepoStatusCell
+                                        key={repo.name}
+                                        repo={repo}
+                                        busy={busy === `update-${s.id}-${repo.name}`}
+                                        onUpdate={() => handleTriggerUpdate(s, repo.name)}
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                              </TableCell>
                               <TableCell className="text-muted-foreground">{formatWhen(s.last_report_at)}</TableCell>
                               <TableCell className="text-right">
                                 <div className="flex justify-end gap-2">

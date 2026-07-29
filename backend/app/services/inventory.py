@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Device, Shuttle
 from app.schemas import AgentReport, SCHEMA_VERSION_SUPPORTED
+from app.services import fleet_updates
 
 # A node is considered online if it reported within this window. It has
 # to be comfortably longer than the agent's own scan interval, or a
@@ -147,6 +148,10 @@ def ingest(db: Session, shuttle: Shuttle, report: AgentReport) -> tuple[int, lis
     shuttle.hostname = report.hostname
     shuttle.agent_version = report.agent_version
     shuttle.last_report_at = now
+
+    fleet_updates.upsert_repo_statuses(db, shuttle, report.repos)
+    fleet_updates.apply_update_results(db, shuttle, report.update_results)
+
     db.commit()
 
     return len(report.devices), notices

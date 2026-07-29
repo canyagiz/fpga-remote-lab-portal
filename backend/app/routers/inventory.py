@@ -58,6 +58,7 @@ from app.schemas import (
     ShuttleAddressUpdate,
     ShuttleEnrolled,
     ShuttleOut,
+    ShuttleRepoStatusOut,
     UnclaimedDeviceOut,
 )
 from app.security import (
@@ -66,7 +67,7 @@ from app.security import (
     verify_shuttle_secret,
 )
 from app.config import settings
-from app.services import deployments, discovery, inventory, matching
+from app.services import deployments, discovery, fleet_updates, inventory, matching
 from app.services import requirements as requirements_module
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
@@ -89,6 +90,7 @@ def _shuttle_out(db: Session, shuttle: Shuttle) -> ShuttleOut:
         created_at=shuttle.created_at,
         status=inventory.shuttle_status(shuttle),
         device_count=device_count or 0,
+        repos=fleet_updates.repo_statuses_for(db, shuttle),
     )
 
 
@@ -137,8 +139,14 @@ def report(
     would let any agent overwrite any other shuttle's inventory.
     """
     count, notices = inventory.ingest(db, shuttle, payload)
+    # Separate from ingest()'s own commit on purpose: this flips any
+    # pending command to 'running' so it is never handed to the agent
+    # twice, which only needs to happen once ingest has already recorded
+    # whatever this same report said about a PREVIOUS command's result.
+    commands = fleet_updates.pending_commands_for(db, shuttle)
+    db.commit()
     return AgentReportAccepted(
-        shuttle_id=shuttle.id, devices_recorded=count, notices=notices
+        shuttle_id=shuttle.id, devices_recorded=count, notices=notices, commands=commands
     )
 
 
@@ -239,6 +247,43 @@ def remove_shuttle(shuttle_id: int, db: Session = Depends(get_db)):
     db.delete(shuttle)
     db.commit()
     return MessageOut(success=True, message=f"Shuttle {name} removed from the fleet")
+
+
+@admin_router.post("/shuttles/{shuttle_id}/repos/{repo_name}/update", response_model=ShuttleRepoStatusOut)
+def trigger_repo_update(
+    shuttle_id: int,
+    repo_name: str,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Queue an update for one of this shuttle's managed repos.
+
+    Does not run anything itself - it only writes the row the agent picks
+    up on its next report (see services/fleet_updates.py). For a
+    "hardware" repo this restarts every board service on the shuttle that
+    shares its image, not just the one whose change prompted the click;
+    the Fleet page warns about that before this is ever called.
+    """
+    shuttle = db.get(Shuttle, shuttle_id)
+    if shuttle is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shuttle not found")
+
+    known_repos = {row.name for row in fleet_updates.repo_statuses_for(db, shuttle)}
+    if repo_name not in known_repos:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"This shuttle has no repo named {repo_name!r}",
+        )
+
+    try:
+        fleet_updates.create_update_command(db, shuttle, repo_name, admin.id)
+    except ValueError as err:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err))
+
+    matching_status = next(
+        row for row in fleet_updates.repo_statuses_for(db, shuttle) if row.name == repo_name
+    )
+    return matching_status
 
 
 @admin_router.get("/devices", response_model=list[DeviceOut])
