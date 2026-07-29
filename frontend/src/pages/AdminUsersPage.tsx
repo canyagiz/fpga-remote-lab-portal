@@ -307,8 +307,8 @@ export default function AdminUsersPage() {
                     <dd>{detail.profile.school || "—"}</dd>
                     <dt className="text-muted-foreground">Department</dt>
                     <dd>{detail.profile.department || "—"}</dd>
-                    <dt className="text-muted-foreground">Age</dt>
-                    <dd>{detail.profile.age ?? "—"}</dd>
+                    <dt className="text-muted-foreground">Date of birth</dt>
+                    <dd>{formatDate(detail.profile.date_of_birth)}</dd>
                     <dt className="text-muted-foreground">Bio</dt>
                     <dd className="whitespace-pre-wrap">{detail.profile.bio || "—"}</dd>
                     <dt className="text-muted-foreground">Visibility</dt>

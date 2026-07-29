@@ -84,7 +84,7 @@ export interface Profile {
   full_name: string | null;
   school: string | null;
   department: string | null;
-  age: number | null;
+  date_of_birth: string | null;
   bio: string | null;
   social_links: Record<string, string> | null;
   is_public: boolean;
@@ -97,7 +97,7 @@ export interface PublicProfile {
   full_name: string | null;
   school: string | null;
   department: string | null;
-  age: number | null;
+  date_of_birth: string | null;
   bio: string | null;
   social_links: Record<string, string> | null;
 }

@@ -133,11 +133,21 @@ const SOCIAL_PLATFORMS: { key: string; label: string; placeholder: string }[] = 
   { key: "website", label: "Website", placeholder: "https://..." },
 ];
 
+// Mirrors the backend's 14/120-year bound (schemas.py::ProfileUpdate) so the
+// date picker itself steers people away from a value the server will reject.
+function yearsAgoIso(years: number): string {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() - years);
+  return d.toISOString().slice(0, 10);
+}
+const MIN_DATE_OF_BIRTH = yearsAgoIso(120);
+const MAX_DATE_OF_BIRTH = yearsAgoIso(14);
+
 const emptyProfile: Profile = {
   full_name: null,
   school: null,
   department: null,
-  age: null,
+  date_of_birth: null,
   bio: null,
   social_links: null,
   is_public: true,
@@ -244,7 +254,7 @@ export default function ProfilePage() {
     }));
   }
 
-  // hidden_fields is a flat list of field names ("age", "bio", or
+  // hidden_fields is a flat list of field names ("date_of_birth", "bio", or
   // "social:github" for an individual link) - toggling one only ever
   // adds/removes its own entry, never touches is_public or any other
   // field's entry.
@@ -449,23 +459,23 @@ export default function ProfilePage() {
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <Label htmlFor="age" className="flex items-center gap-1.5">
-                  <Calendar className="size-3.5 text-muted-foreground" /> Age
+                <Label htmlFor="date_of_birth" className="flex items-center gap-1.5">
+                  <Calendar className="size-3.5 text-muted-foreground" /> Date of birth
                 </Label>
                 <FieldVisibilityToggle
-                  hidden={isHidden("age")}
+                  hidden={isHidden("date_of_birth")}
                   disabledByMaster={!profile.is_public}
-                  onChange={(h) => setHidden("age", h)}
+                  onChange={(h) => setHidden("date_of_birth", h)}
                 />
               </div>
               <Input
-                id="age"
-                type="number"
-                min={14}
-                max={120}
-                className="max-w-24"
-                value={profile.age ?? ""}
-                onChange={(e) => updateField("age", e.target.value ? parseInt(e.target.value, 10) : null)}
+                id="date_of_birth"
+                type="date"
+                min={MIN_DATE_OF_BIRTH}
+                max={MAX_DATE_OF_BIRTH}
+                className="max-w-44"
+                value={profile.date_of_birth ?? ""}
+                onChange={(e) => updateField("date_of_birth", e.target.value || null)}
               />
             </div>
             <div className="space-y-1.5">

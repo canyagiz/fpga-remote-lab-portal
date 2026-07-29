@@ -16,7 +16,7 @@ from app.services.weblab import close_weblab_session
 router = APIRouter(prefix="/profile", tags=["profile"])
 logger = logging.getLogger("fpga_remote_lab")
 
-_PROFILE_FIELDS = ("full_name", "school", "department", "age", "bio", "social_links")
+_PROFILE_FIELDS = ("full_name", "school", "department", "date_of_birth", "bio", "social_links")
 
 
 @router.get("", response_model=ProfileOut)
@@ -25,7 +25,7 @@ def get_my_profile(db: Session = Depends(get_db), user: User = Depends(get_curre
         # No row yet for a user who never edited their profile - return an
         # all-empty one rather than 404, since "no profile" isn't an error.
         return ProfileOut(
-            full_name=None, school=None, department=None, age=None, bio=None, social_links=None,
+            full_name=None, school=None, department=None, date_of_birth=None, bio=None, social_links=None,
             is_public=True, hidden_fields=None,
         )
     return ProfileOut.model_validate(user.profile)
@@ -80,7 +80,7 @@ def update_my_profile(
     profile.full_name = payload.full_name
     profile.school = payload.school
     profile.department = payload.department
-    profile.age = payload.age
+    profile.date_of_birth = payload.date_of_birth
     profile.bio = payload.bio
     profile.social_links = payload.social_links
     profile.is_public = payload.is_public

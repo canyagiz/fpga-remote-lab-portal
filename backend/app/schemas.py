@@ -155,7 +155,7 @@ class ProfileOut(BaseModel):
     full_name: str | None
     school: str | None
     department: str | None
-    age: int | None
+    date_of_birth: date | None
     bio: str | None
     social_links: dict[str, str] | None
     # Master share switch and the set of individually-hidden field names -
@@ -176,7 +176,7 @@ class PublicProfileOut(BaseModel):
     full_name: str | None = None
     school: str | None = None
     department: str | None = None
-    age: int | None = None
+    date_of_birth: date | None = None
     bio: str | None = None
     social_links: dict[str, str] | None = None
 
@@ -195,14 +195,27 @@ class ProfileUpdate(BaseModel):
     full_name: str | None = Field(default=None, max_length=100)
     school: str | None = Field(default=None, max_length=150)
     department: str | None = Field(default=None, max_length=150)
-    # ge=0 previously let through obviously-wrong values (e.g. 4). 14/120
-    # is a generous real-world bound for a university lab's user base, not
-    # a strict age-verification gate.
-    age: int | None = Field(default=None, ge=14, le=120)
+    date_of_birth: date | None = None
     bio: str | None = Field(default=None, max_length=1000)
     social_links: dict[str, str] | None = None
     is_public: bool = True
     hidden_fields: list[str] | None = None
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def date_of_birth_must_be_reasonable(cls, value: date | None) -> date | None:
+        # 14/120 is a generous real-world bound for a university lab's user
+        # base, not a strict age-verification gate - mirrors the old
+        # ge=14/le=120 bound that used to apply directly to an age field.
+        if value is None:
+            return value
+        today = date.today()
+        if value > today:
+            raise ValueError("Date of birth cannot be in the future")
+        age_years = (today - value).days / 365.25
+        if not (14 <= age_years <= 120):
+            raise ValueError("Date of birth must correspond to an age between 14 and 120")
+        return value
 
     @field_validator("social_links")
     @classmethod

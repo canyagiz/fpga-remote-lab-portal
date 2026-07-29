@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 from tests.helpers import login, register
 
 
@@ -14,7 +16,7 @@ def test_new_user_profile_has_only_full_name_from_registration(client):
         "full_name": "User One",
         "school": None,
         "department": None,
-        "age": None,
+        "date_of_birth": None,
         "bio": None,
         "social_links": None,
         "is_public": True,
@@ -30,7 +32,7 @@ def test_update_profile_persists_fields(client):
         "full_name": "Ali Yagiz",
         "school": "H-BRS",
         "department": "Electrical Engineering",
-        "age": 22,
+        "date_of_birth": "2001-06-15",
         "bio": "FPGA enthusiast",
         "social_links": {"github": "https://github.com/example", "linkedin": "https://linkedin.com/in/example"},
         "is_public": True,
@@ -60,14 +62,27 @@ def test_profile_requires_authentication(client):
     assert response.status_code == 401
 
 
-def test_profile_rejects_an_unreasonable_age(client):
+def test_profile_rejects_an_unreasonable_date_of_birth(client):
     register(client, "user1", "user1@example.com")
     login(client, "user1")
+    today = date.today()
 
-    response = client.put("/api/profile", json={"age": 4})
+    # Too young (under 14).
+    response = client.put(
+        "/api/profile", json={"date_of_birth": (today - timedelta(days=4 * 365)).isoformat()}
+    )
     assert response.status_code == 422
 
-    response = client.put("/api/profile", json={"age": 200})
+    # Too old (over 120).
+    response = client.put(
+        "/api/profile", json={"date_of_birth": (today - timedelta(days=200 * 365)).isoformat()}
+    )
+    assert response.status_code == 422
+
+    # In the future.
+    response = client.put(
+        "/api/profile", json={"date_of_birth": (today + timedelta(days=1)).isoformat()}
+    )
     assert response.status_code == 422
 
 
@@ -129,23 +144,23 @@ def test_hidden_fields_are_omitted_from_the_public_view_but_kept_for_the_owner(c
         "/api/profile",
         json={
             "full_name": "User One",
-            "age": 22,
+            "date_of_birth": "2001-06-15",
             "bio": "secret bio",
-            "hidden_fields": ["age", "bio"],
+            "hidden_fields": ["date_of_birth", "bio"],
         },
     )
 
     # The owner still sees their own real data when editing.
     mine = client.get("/api/profile").json()
-    assert mine["age"] == 22
+    assert mine["date_of_birth"] == "2001-06-15"
     assert mine["bio"] == "secret bio"
-    assert mine["hidden_fields"] == ["age", "bio"]
+    assert mine["hidden_fields"] == ["date_of_birth", "bio"]
 
     register(client, "user2", "user2@example.com")
     login(client, "user2")
     public = client.get("/api/profile/user1").json()
     assert public["full_name"] == "User One"
-    assert public["age"] is None
+    assert public["date_of_birth"] is None
     assert public["bio"] is None
 
 
@@ -171,8 +186,8 @@ def test_public_profile_is_viewable_by_any_signed_in_user(client):
     login(client, "user1")
     client.put(
         "/api/profile",
-        json={"full_name": "User One", "school": "H-BRS", "department": None, "age": None, "bio": None,
-              "social_links": None},
+        json={"full_name": "User One", "school": "H-BRS", "department": None, "date_of_birth": None,
+              "bio": None, "social_links": None},
     )
 
     register(client, "user2", "user2@example.com")

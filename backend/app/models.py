@@ -149,7 +149,7 @@ class UserProfile(Base):
     full_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     school: Mapped[str | None] = mapped_column(String(150), nullable=True)
     department: Mapped[str | None] = mapped_column(String(150), nullable=True)
-    age: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
     bio: Mapped[str | None] = mapped_column(Text, nullable=True)
     # {"linkedin": "https://...", "github": "https://...", ...} - a fixed
     # small set of platforms rendered as named fields on the frontend, not
@@ -163,7 +163,7 @@ class UserProfile(Base):
     # moment this ships.
     is_public: Mapped[bool] = mapped_column(Boolean, default=True)
     # Field-level opt-outs that only take effect while is_public is True -
-    # e.g. ["age", "bio", "social:github"]. Turning is_public off and back
+    # e.g. ["date_of_birth", "bio", "social:github"]. Turning is_public off and back
     # on must NOT reset this list - it's the person's own standing
     # preference, not something the master switch is allowed to touch.
     hidden_fields: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
