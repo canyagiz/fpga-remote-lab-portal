@@ -12,6 +12,7 @@ const TABS = [
   { to: "/admin/usage", label: "Usage log" },
   { to: "/admin/groups", label: "Groups" },
   { to: "/admin/objectives", label: "Criteria" },
+  { to: "/admin/announcements", label: "Announcements" },
   { to: "/admin/bitstreams", label: "Bitstreams" },
   { to: "/admin/users", label: "Members" },
   { to: "/admin/fleet", label: "Fleet" },

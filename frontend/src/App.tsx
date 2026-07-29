@@ -4,6 +4,7 @@ import Navbar from "./components/Navbar";
 import ProtectedRoute from "./components/ProtectedRoute";
 import { useAuth } from "./context/AuthContext";
 import AdminBitstreamsPage from "./pages/AdminBitstreamsPage";
+import AdminAnnouncementsPage from "./pages/AdminAnnouncementsPage";
 import AdminObjectivesPage from "./pages/AdminObjectivesPage";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import AdminGroupsPage from "./pages/AdminGroupsPage";
@@ -111,6 +112,14 @@ export default function App() {
           element={
             <ProtectedRoute adminOnly>
               <AdminObjectivesPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/announcements"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminAnnouncementsPage />
             </ProtectedRoute>
           }
         />

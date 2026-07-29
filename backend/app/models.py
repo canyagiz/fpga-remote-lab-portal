@@ -911,3 +911,23 @@ class GroupLabPermission(Base):
     __table_args__ = (
         UniqueConstraint("group_id", "lab_id", name="uq_group_lab_permission"),
     )
+
+
+class Announcement(Base):
+    """A notice shown in a tile on the landing page - maintenance windows,
+    new labs, term-start reminders. is_active toggles visibility without
+    deleting the text, since an admin re-announcing the same thing next
+    term is common and losing the old wording each time is wasteful."""
+
+    __tablename__ = "announcements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(150))
+    body: Mapped[str] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Who wrote it (null for anything seeded/system-added). SET NULL so
+    # deleting the author's account doesn't erase the announcement.
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

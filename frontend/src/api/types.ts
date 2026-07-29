@@ -766,3 +766,11 @@ export interface PlagiarismReport {
   nodes: CopyGraphNode[];
   edges: CopyGraphEdge[];
 }
+
+export interface Announcement {
+  id: number;
+  title: string;
+  body: string;
+  is_active: boolean;
+  created_at: string;
+}

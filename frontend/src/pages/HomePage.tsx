@@ -1,12 +1,21 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import HeroVideo from "../components/HeroVideo";
 import PartnersMarquee from "../components/PartnersMarquee";
 import { useAuth } from "../context/AuthContext";
+import * as api from "../api/client";
+import { Announcement } from "../api/types";
 
 export default function HomePage() {
   const { user } = useAuth();
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+
+  useEffect(() => {
+    if (!user) return;
+    api.getAnnouncements().then(setAnnouncements).catch(() => {});
+  }, [user]);
 
   return (
     <div className="mx-auto max-w-5xl px-6">
@@ -31,6 +40,23 @@ export default function HomePage() {
             are additive only - see src/config/partners.ts. */}
         <PartnersMarquee />
       </section>
+
+      {/* Only rendered once there is something to say - an empty
+          announcements list leaves no trace on the page. */}
+      {announcements.length > 0 && (
+        <section className="space-y-3 pb-10">
+          {announcements.map((a) => (
+            <Card key={a.id} className="border-l-4 border-l-primary">
+              <CardHeader>
+                <CardTitle className="text-base">{a.title}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="whitespace-pre-line text-sm text-muted-foreground">{a.body}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </section>
+      )}
 
       {/* Placeholder content - to be replaced once the hardware-access
           layer and lab catalog (Faz 4/5) land. */}

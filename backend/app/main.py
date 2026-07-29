@@ -20,6 +20,7 @@ from app.routers import (
     admin_groups,
     admin_objectives,
     admin_stats,
+    announcements,
     auth,
     hardware_proxy,
     instructor,
@@ -177,6 +178,7 @@ app.include_router(admin_stats.router, prefix="/api")
 app.include_router(admin_groups.router, prefix="/api")
 app.include_router(admin_bitstreams.router, prefix="/api")
 app.include_router(admin_objectives.router, prefix="/api")
+app.include_router(announcements.router, prefix="/api")
 app.include_router(instructor.router, prefix="/api")
 app.include_router(invitations.router, prefix="/api")
 app.include_router(profile.router, prefix="/api")

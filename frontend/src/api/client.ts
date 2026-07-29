@@ -1,5 +1,6 @@
 import {
   AdminEntry,
+  Announcement,
   Board,
   Deployment,
   Device,
@@ -538,3 +539,16 @@ export const getInstructorBitstreams = (filters: BitstreamFilters = {}) =>
   get<BitstreamPage>(`/api/instructor/bitstreams${query(filters)}`);
 export const getInstructorPlagiarism = (labId?: number) =>
   get<PlagiarismReport>(`/api/instructor/plagiarism${query({ lab_id: labId })}`);
+
+// --- announcements ---
+
+export const getAnnouncements = () => get<Announcement[]>("/api/announcements");
+export const getAllAnnouncements = () => get<Announcement[]>("/api/announcements/admin");
+export const createAnnouncement = (data: { title: string; body: string; is_active?: boolean }) =>
+  post<Announcement>("/api/announcements/admin", data);
+export const updateAnnouncement = (
+  id: number,
+  data: Partial<{ title: string; body: string; is_active: boolean }>,
+) => request<Announcement>(`/api/announcements/admin/${id}`, { method: "PATCH", body: JSON.stringify(data) });
+export const deleteAnnouncement = (id: number) =>
+  del<MessageResponse>(`/api/announcements/admin/${id}`);

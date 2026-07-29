@@ -1394,6 +1394,28 @@ class ReservationEventOut(BaseModel):
     created_at: datetime
 
 
+class AnnouncementCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=150)
+    body: str = Field(min_length=1)
+    is_active: bool = True
+
+
+class AnnouncementUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    body: str | None = Field(default=None, min_length=1)
+    is_active: bool | None = None
+
+
+class AnnouncementOut(BaseModel):
+    id: int
+    title: str
+    body: str
+    is_active: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 # Both of these reference a model defined further down the file, so their
 # forward references cannot resolve at class-creation time.
 GroupDetailOut.model_rebuild()
