@@ -36,6 +36,15 @@ logger = logging.getLogger("fpga_remote_lab")
 # than staring at a spinner that will never resolve.
 _STALE_RUNNING_MINUTES = 30
 
+# Stands in for output on a command that was timed out rather than
+# answered - there is no real output to show, and "failed" with an empty
+# log would read as though the shuttle reported an empty failure.
+_STALE_RUNNING_MESSAGE = (
+    f"No result came back from the shuttle within {_STALE_RUNNING_MINUTES} minutes. "
+    "The agent may have restarted, gone offline, or died mid-update; the pull itself "
+    "may or may not have been applied. Check the repo status above before retrying."
+)
+
 
 def upsert_repo_statuses(db: Session, shuttle: Shuttle, repos: list[AgentRepoStatus]) -> None:
     """Overwrite this shuttle's cached status for each reported repo.
@@ -191,8 +200,15 @@ def repo_statuses_for(db: Session, shuttle: Shuttle) -> list[ShuttleRepoStatusOu
     for row in status_rows:
         command = latest_command_by_repo.get(row.name)
         update_status = None
+        update_output = None
+        update_finished_at = None
         if command is not None:
-            update_status = "failed" if _is_stale_running(command) else command.status.value
+            stale = _is_stale_running(command)
+            update_status = "failed" if stale else command.status.value
+            update_output = (
+                _STALE_RUNNING_MESSAGE if stale and not command.output_tail else command.output_tail
+            )
+            update_finished_at = command.completed_at
         results.append(
             ShuttleRepoStatusOut(
                 name=row.name,
@@ -202,6 +218,8 @@ def repo_statuses_for(db: Session, shuttle: Shuttle) -> list[ShuttleRepoStatusOu
                 error=row.error,
                 checked_at=row.checked_at,
                 update_status=update_status,
+                update_output=update_output,
+                update_finished_at=update_finished_at,
             )
         )
     return results

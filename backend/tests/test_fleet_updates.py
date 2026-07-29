@@ -80,6 +80,8 @@ def test_reported_repo_status_shows_up_on_the_shuttle(client):
             "error": None,
             "checked_at": "2026-07-29T12:00:00",
             "update_status": None,
+            "update_output": None,
+            "update_finished_at": None,
         }
     ]
 
@@ -204,6 +206,7 @@ def test_a_succeeded_result_resolves_the_command(client):
     repo = client.get("/api/admin/fleet/shuttles").json()[0]["repos"][0]
     assert repo["update_status"] == "succeeded"
     assert repo["commits_behind"] == 0
+    assert repo["update_output"] == "OK\n"
 
     # And a fresh update can be queued again now that nothing is in flight.
     again = client.post(f"/api/admin/fleet/shuttles/{shuttle_id}/repos/hardware/update")
@@ -229,6 +232,11 @@ def test_a_failed_result_is_reported_and_unblocks_retrying(client):
 
     repo = client.get("/api/admin/fleet/shuttles").json()[0]["repos"][0]
     assert repo["update_status"] == "failed"
+    # The reason it failed has to travel with the failure: a red badge an
+    # admin cannot click through to the actual output is the dead end
+    # this feature exists to remove.
+    assert repo["update_output"] == "git pull failed\n"
+    assert repo["update_finished_at"] is not None
 
     retry = client.post(f"/api/admin/fleet/shuttles/{shuttle_id}/repos/hardware/update")
     assert retry.status_code == 200
@@ -282,6 +290,9 @@ def test_a_stale_running_command_is_surfaced_as_failed(client):
 
     repo = client.get("/api/admin/fleet/shuttles").json()[0]["repos"][0]
     assert repo["update_status"] == "failed"
+    # Nothing ever came back, so there is no real output - the dialog
+    # gets an explanation of the timeout instead of an empty log.
+    assert "minutes" in repo["update_output"]
 
     # And being stale unblocks a fresh attempt, same as a real failure would.
     retry = client.post(f"/api/admin/fleet/shuttles/{shuttle_id}/repos/hardware/update")

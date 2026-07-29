@@ -599,6 +599,13 @@ class ShuttleRepoStatusOut(BaseModel):
     # the Fleet page's whole reason for existing: an admin should never
     # need to guess whether a click already landed.
     update_status: str | None = None
+    # The tail of what that update actually printed on the shuttle, and
+    # when it stopped. Carried inline rather than behind a separate
+    # "fetch the log" endpoint: a failed update with nothing readable
+    # attached is exactly the dead end this feature exists to remove, and
+    # the Fleet page already fetches this row anyway.
+    update_output: str | None = None
+    update_finished_at: datetime | None = None
 
 
 class ShuttleOut(BaseModel):

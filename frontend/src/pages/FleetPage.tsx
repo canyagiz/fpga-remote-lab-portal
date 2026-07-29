@@ -51,13 +51,23 @@ function describeDevice(manufacturer: string | null, product: string | null): st
   return name.toLowerCase().startsWith(maker.toLowerCase()) ? name : `${maker} ${name}`;
 }
 
+/** The API serialises naive UTC timestamps ("...T10:55:35.840683"), which
+ *  `new Date` would otherwise read as local time - an agent that reported
+ *  a second ago then shows up as "2 h ago" in CEST. Only stamps that
+ *  carry no zone of their own are corrected; the client-generated ones
+ *  passed to formatWhen (lastRefresh) already end in Z. */
+function parseServerTime(iso: string): Date {
+  return new Date(/([Zz]|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
+}
+
 function formatWhen(iso: string | null): string {
   if (!iso) return "never";
-  const seconds = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  const when = parseServerTime(iso);
+  const seconds = Math.round((Date.now() - when.getTime()) / 1000);
   if (seconds < 60) return "just now";
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return when.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -73,10 +83,12 @@ function RepoStatusCell({
   repo,
   busy,
   onUpdate,
+  onShowLog,
 }: {
   repo: ShuttleRepoStatus;
   busy: boolean;
   onUpdate: () => void;
+  onShowLog: () => void;
 }) {
   if (repo.update_status === "pending" || repo.update_status === "running") {
     return (
@@ -88,6 +100,7 @@ function RepoStatusCell({
   }
 
   const behind = repo.commits_behind;
+  const failed = repo.update_status === "failed";
   return (
     <div className="flex items-center gap-1.5 text-xs">
       <span className="font-medium">{repo.name}</span>
@@ -107,12 +120,86 @@ function RepoStatusCell({
           </Button>
         </>
       )}
-      {repo.update_status === "failed" && (
-        <Badge variant="destructive" title={repo.error ?? undefined}>
+      {failed && (
+        // Clickable, not a tooltip: a build log is many lines and the
+        // whole point of showing this badge is that someone can find out
+        // WHY. Retry lives in that dialog too - an update can fail after
+        // its git pull already succeeded (a rebuild that broke), which
+        // leaves the repo reading "up to date" with no Update button to
+        // try again with.
+        <Badge
+          variant="destructive"
+          role="button"
+          tabIndex={0}
+          onClick={onShowLog}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onShowLog()}
+          className="cursor-pointer underline decoration-dotted focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+        >
           last update failed
         </Badge>
       )}
+      {!failed && repo.update_status === "succeeded" && repo.update_output && (
+        <button
+          type="button"
+          onClick={onShowLog}
+          className="text-muted-foreground underline decoration-dotted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          log
+        </button>
+      )}
     </div>
+  );
+}
+
+/** The full output of the last update for one repo on one shuttle.
+ *  Read-only apart from Retry, which just queues the same command again. */
+function UpdateLogDialog({
+  target,
+  busy,
+  onRetry,
+  onClose,
+}: {
+  target: { shuttle: Shuttle; repo: ShuttleRepoStatus } | null;
+  busy: boolean;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const repo = target?.repo;
+  const failed = repo?.update_status === "failed";
+  return (
+    <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-3xl">
+        {target && repo && (
+          <>
+            <h2 className="text-lg font-semibold">
+              {failed ? "Update failed" : "Update log"} — {target.shuttle.name} / {repo.name}
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {repo.update_finished_at
+                ? `Finished ${formatWhen(repo.update_finished_at)}.`
+                : "Never finished."}{" "}
+              This is what the update printed on the shuttle itself.
+            </p>
+            <pre className="mt-3 max-h-[50vh] overflow-auto rounded-md border bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
+              {repo.update_output?.trim() || "The shuttle reported no output."}
+            </pre>
+            <div className="mt-4 flex justify-end gap-2">
+              {repo.update_output && (
+                <Button variant="secondary" onClick={() => navigator.clipboard?.writeText(repo.update_output ?? "")}>
+                  Copy
+                </Button>
+              )}
+              {failed && (
+                <Button variant="secondary" disabled={busy} onClick={onRetry}>
+                  Retry update
+                </Button>
+              )}
+              <Button onClick={onClose}>Close</Button>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -169,6 +256,7 @@ export default function FleetPage() {
   const [scanning, setScanning] = useState(false);
 
   const [issuedToken, setIssuedToken] = useState<{ name: string; token: string } | null>(null);
+  const [updateLog, setUpdateLog] = useState<{ shuttle: Shuttle; repo: ShuttleRepoStatus } | null>(null);
   const [claiming, setClaiming] = useState<UnclaimedDevice | null>(null);
   const [newShuttleName, setNewShuttleName] = useState("");
   // Which board/shuttle a network-backed endpoint is being set for.
@@ -270,6 +358,10 @@ export default function FleetPage() {
     try {
       await api.triggerRepoUpdate(shuttle.id, repoName);
       showSuccess(`Update queued - ${shuttle.name}'s agent will pick it up on its next report`);
+      // Whatever the log dialog was showing is about to be replaced by
+      // the result of this run, so close it rather than leave the
+      // previous attempt's output on screen looking current.
+      setUpdateLog(null);
       await refresh();
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to queue the update");
@@ -796,6 +888,7 @@ export default function FleetPage() {
                                         repo={repo}
                                         busy={busy === `update-${s.id}-${repo.name}`}
                                         onUpdate={() => handleTriggerUpdate(s, repo.name)}
+                                        onShowLog={() => setUpdateLog({ shuttle: s, repo })}
                                       />
                                     ))}
                                   </div>
@@ -1333,6 +1426,12 @@ export default function FleetPage() {
         onDone={refresh}
       />
       <TokenDialog issued={issuedToken} onClose={() => setIssuedToken(null)} />
+      <UpdateLogDialog
+        target={updateLog}
+        busy={updateLog !== null && busy === `update-${updateLog.shuttle.id}-${updateLog.repo.name}`}
+        onRetry={() => updateLog && void handleTriggerUpdate(updateLog.shuttle, updateLog.repo.name)}
+        onClose={() => setUpdateLog(null)}
+      />
       <GapFixDialog gap={gapFix} onClose={() => setGapFix(null)} onDone={refresh} />
       <CollisionResolveDialog
         collision={resolvingCollision}

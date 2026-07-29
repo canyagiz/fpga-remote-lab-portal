@@ -191,6 +191,10 @@ export interface ShuttleRepoStatus {
   checked_at: string;
   // None when nothing is queued or in flight for this repo right now.
   update_status: string | null;
+  // Tail of what the last update printed on the shuttle, and when it
+  // stopped - what the Fleet page's update log dialog shows.
+  update_output: string | null;
+  update_finished_at: string | null;
 }
 
 export interface Shuttle {
