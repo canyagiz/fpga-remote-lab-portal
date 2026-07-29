@@ -103,6 +103,29 @@ only its own repo and nothing else breaks. Give that shuttle a static
 `lab_ip` and re-run, or add the section by hand once its address is
 known.
 
+### Retrofitting a shuttle that predates this
+
+A shuttle provisioned before any of the above exists on the Fleet page
+with its repo column reading *none configured*. Re-running
+`provision_shuttle.yml` at it would work, but it would also re-run
+`configure-lab.sh` — which pulls the hardware repo and calls
+`docker compose up`, restarting the boards of a machine that is working
+fine. `enable_fleet_updates.yml` does only the missing part:
+
+```bash
+ansible-playbook -i inventory/hosts.ini enable_fleet_updates.yml \
+  -l shuttle13 -e lab_ip=10.30.70.27 --ask-pass
+```
+
+`lab_ip` here is the **lab container's** address as seen from the agent
+container on that same shuttle — not the shuttle's own address, and not
+the portal's. Omit it only if the shuttle's `host_vars` already carries
+it. The play adds the key, installs `openssh-client` if the agent
+container lacks it, patches the `[repo:*]` sections into the existing
+`agent.conf` (keeping a `.bak`, and leaving `master_url` and the
+intervals exactly as that shuttle has been running them), and restarts
+`fpga-lab-agent`. Running it twice changes nothing the second time.
+
 ## Prerequisites (the one manual, physical step)
 
 The shuttle must already have **Proxmox VE installed and SSH reachable**.
@@ -142,6 +165,10 @@ raw `/dev/bus/usb/...` paths, which renumber on replug.
 | Path | What it is |
 |------|------------|
 | `provision_shuttle.yml` | the play: preflight → lab LXC → agent LXC → verify |
+| `enable_fleet_updates.yml` | retrofit only the update hop onto an already-built shuttle |
+| `tasks/hardware_update_key.yml` | the key + forced command, shared by both plays |
+| `templates/patch-agent-conf.py.j2` | adds the `[repo:*]` sections to an existing `agent.conf` |
+| `tests/` | render the templates and drive the patcher; plain `python3 tests/<file>.py` |
 | `group_vars/all.yml` | fleet-wide defaults (repos, portal URL, LXC sizing) |
 | `inventory/host_vars/*.yml` | one file per shuttle: connection + hardware map |
 | `templates/lab.env.j2` | renders the hardware repo's `.env` from the device map |

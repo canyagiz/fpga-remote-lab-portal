@@ -1,0 +1,107 @@
+---
+# Retrofit the Fleet page's Update button onto a shuttle that was
+# provisioned before it existed - the ones whose repo column reads "none
+# configured".
+#
+# Deliberately NOT provision_shuttle.yml re-run: that play would also
+# re-run configure-lab.sh, which pulls the hardware repo and calls
+# `docker compose up`, i.e. it would restart the boards of a shuttle that
+# is working fine. This one only adds the SSH hop and the agent.conf
+# sections that describe it, and the heaviest thing it touches is a
+# restart of fpga-lab-agent.
+#
+#   ansible-playbook -i inventory/hosts.ini enable_fleet_updates.yml \
+#     -l shuttle13 -e lab_ip=10.30.70.27 --ask-pass
+#
+# lab_ip is the LAB container's address as seen from the agent container
+# on that same shuttle - not the shuttle's own address, and not the
+# portal's. It is only needed as an extra-var if the shuttle's host_vars
+# does not already carry it.
+- name: Enable fleet-driven repo updates on an existing shuttle
+  hosts: shuttles
+  gather_facts: false
+
+  vars:
+    local_secrets_dir: "{{ playbook_dir }}/.secrets"
+    stage_dir: /root/.fpga-lab-provisioning
+    hardware_update_ssh_host: "{{ lab_ip }}"
+
+  tasks:
+    - name: The lab container's address has to be known to point ssh_host at it
+      ansible.builtin.assert:
+        that: [ "hardware_update_ssh_host | length > 0" ]
+        fail_msg: >-
+          lab_ip is empty for {{ inventory_hostname }}. Find the lab
+          container's address (`pct exec {{ lab_ctid }} -- hostname -I` on
+          the shuttle) and pass it as -e lab_ip=<address>, or set it in
+          inventory/host_vars/{{ inventory_hostname }}.yml.
+
+    - name: Make sure the staging dir exists
+      ansible.builtin.file:
+        path: "{{ stage_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Both containers have to be up before anything is pushed into them
+      ansible.builtin.command: "pct status {{ item }}"
+      loop: [ "{{ lab_ctid }}", "{{ agent_ctid }}" ]
+      register: container_status
+      changed_when: false
+      failed_when: "'status: running' not in container_status.stdout"
+
+    - name: Wire up the agent -> lab hardware-update SSH hop
+      ansible.builtin.include_tasks: tasks/hardware_update_key.yml
+
+    - name: Push the private half into the agent container
+      ansible.builtin.command: >-
+        pct push {{ agent_ctid }} {{ stage_dir }}/hardware_update_key /root/hardware_update_key
+
+    - name: Install the key and the ssh client the agent needs to use it
+      ansible.builtin.command: >-
+        pct exec {{ agent_ctid }} -- bash -c "
+          set -euo pipefail;
+          command -v ssh >/dev/null || (apt-get update -qq && apt-get install -y --no-install-recommends openssh-client);
+          install -d -m 0755 /etc/fpga-lab-agent;
+          install -m 0600 /root/hardware_update_key /etc/fpga-lab-agent/hardware_update_key;
+          shred -u /root/hardware_update_key 2>/dev/null || rm -f /root/hardware_update_key
+        "
+      changed_when: true
+
+    - name: Stage the agent.conf patch
+      # A patch rather than a re-render of agent.conf.j2: that template
+      # also writes master_url and the interval, and re-rendering it here
+      # would silently reset whatever this shuttle has been running with.
+      # The token is not in that file at all (it lives in agent.env), but
+      # the principle stands - this play was asked to add repo sections,
+      # so it adds repo sections and touches nothing else.
+      ansible.builtin.template:
+        src: templates/patch-agent-conf.py.j2
+        dest: "{{ stage_dir }}/patch-agent-conf.py"
+        mode: "0700"
+
+    - name: Push and run it
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - "pct push {{ agent_ctid }} {{ stage_dir }}/patch-agent-conf.py /root/patch-agent-conf.py"
+        - "pct exec {{ agent_ctid }} -- python3 /root/patch-agent-conf.py"
+      register: conf_patch
+      changed_when: "'unchanged' not in (conf_patch.stdout | default(''))"
+
+    - name: Restart the agent so it reads the new sections
+      ansible.builtin.command: "pct exec {{ agent_ctid }} -- systemctl restart fpga-lab-agent"
+      changed_when: true
+
+    - name: Clean up
+      ansible.builtin.file:
+        path: "{{ stage_dir }}/{{ item }}"
+        state: absent
+      loop: [ "hardware_update_key", "patch-agent-conf.py" ]
+
+    - name: Where to confirm it worked
+      ansible.builtin.debug:
+        msg: >-
+          Done. Within one report interval the Fleet page should show this
+          shuttle's "agent" and "hardware" repos instead of "none
+          configured". If "hardware" comes back with an error instead,
+          `pct exec {{ agent_ctid }} -- journalctl -u fpga-lab-agent -n 30`
+          on the shuttle has the ssh failure verbatim.

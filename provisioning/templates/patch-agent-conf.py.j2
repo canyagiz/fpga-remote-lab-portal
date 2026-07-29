@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Add the repo sections to an already-installed agent.conf, in place.
+
+Runs INSIDE the agent container of {{ inventory_hostname }}, from
+enable_fleet_updates.yml. Rewrites only the [repo:*] sections and the
+repo_check_interval_seconds key - everything else in the file (master_url,
+interval_seconds, the JTAG and TLS switches) is left exactly as this
+shuttle has been running it, because this play was asked to enable repo
+updates and nothing else.
+
+The block it owns is fenced by markers, so a second run replaces that
+block rather than appending a second copy. The first run on a file
+written by agent.conf.j2 has no markers to find, so it strips whatever
+repo sections that template left and fences what it writes instead.
+
+Idempotent: a second run prints "unchanged", which is what the playbook
+keys its changed_when off.
+"""
+
+import re
+import shutil
+
+PATH = "/etc/fpga-lab-agent/agent.conf"
+BEGIN = "# >>> repo sections, managed by enable_fleet_updates.yml >>>"
+END = "# <<< repo sections <<<"
+
+# Not an f-string: Jinja renders this file before Python ever sees it, so
+# the braces below have to reach Python as literal text.
+BLOCK_BODY = """
+repo_check_interval_seconds = {{ agent_repo_check_interval_seconds }}
+
+# This agent's own code - a local git repo in this very container, so no
+# key and no network hop.
+[repo:agent]
+kind = agent
+path = /opt/fpga-remote-lab-agent
+
+# The sibling lab container's checkout of the hardware repo, reached over
+# SSH against the forced-command endpoint at
+# /opt/fpga-lab/deploy/agent-ssh-endpoint.sh - see provisioning/README.md.
+[repo:hardware]
+kind = hardware
+path = /opt/fpga-lab
+ssh_host = {{ hardware_update_ssh_host }}
+ssh_user = root
+ssh_key_path = /etc/fpga-lab-agent/hardware_update_key
+"""
+
+BLOCK = BEGIN + BLOCK_BODY + END + "\n"
+
+original = open(PATH).read()
+
+if BEGIN in original and END in original:
+    updated = re.sub(
+        re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?",
+        BLOCK,
+        original,
+        flags=re.S,
+    )
+else:
+    # No fence yet: drop any repo config agent.conf.j2 wrote, along with
+    # the comment block introducing it (those comments sit directly above
+    # a [repo:...] header, which is what makes them findable at all).
+    body = re.sub(r"^repo_check_interval_seconds\s*=.*\n", "", original, flags=re.M)
+    body = re.sub(r"(?:^#[^\n]*\n)*^\[repo:[^\]]+\]\n(?:[^\[#\n][^\n]*\n|\n)*", "", body, flags=re.M)
+    updated = body.rstrip("\n") + "\n\n" + BLOCK
+
+if updated == original:
+    print("unchanged")
+else:
+    shutil.copy2(PATH, PATH + ".bak")
+    with open(PATH, "w") as handle:
+        handle.write(updated)
+    print(f"patched (previous contents kept at {PATH}.bak)")
