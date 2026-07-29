@@ -10,14 +10,36 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/fpga-remote-lab/backend
-# --proxy-headers + a forwarded-allow-ips scoped to nginx's own loopback
-# peer: without this, request.client.host (what the login/register rate
-# limiters in app/routers/auth.py key off) is always 127.0.0.1 - nginx's
-# own address, not the real visitor's - so every real user would share
-# one rate-limit bucket. This trusts X-Forwarded-For only when the
-# connection actually comes from 127.0.0.1 (nginx), matching the
-# X-Forwarded-For chain fixed in deploy/nginx-fpga-remote-lab.conf.j2.
-ExecStart=/opt/fpga-remote-lab/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --proxy-headers --forwarded-allow-ips=127.0.0.1
+# --proxy-headers, with TWO hops listed in --forwarded-allow-ips - not
+# one. Without this, request.client.host (what the login/register rate
+# limiters in app/routers/auth.py key off, and what routers/labs.py
+# records as Reservation.origin_ip for the admin dashboard's map) is
+# wrong for every real visitor, not just for localhost-adjacent callers.
+#
+# The request actually crosses two nginx hops in production:
+#   phone/browser -> edge nginx on the Proxmox host (194.95.68.5, public)
+#                  -> this CT's own nginx (127.0.0.1:8001, see
+#                     nginx-fpga-remote-lab.conf.j2)
+#                  -> uvicorn
+# Both nginxes write into the SAME X-Forwarded-For header (the edge sets
+# it first; this CT's nginx appends via $proxy_add_x_forwarded_for), so
+# by the time uvicorn sees it the header holds "<real client>,
+# 10.30.70.20" - the edge host's own address, as seen by this CT's nginx.
+#
+# uvicorn's ProxyHeadersMiddleware (uvicorn/middleware/proxy_headers.py)
+# only ever trusts its immediate TCP peer (always 127.0.0.1 here, hence
+# that being required at all), but once trusted it walks the whole
+# X-Forwarded-For chain from the right and returns the first entry that
+# is NOT in --forwarded-allow-ips. With only 127.0.0.1 listed, the first
+# (rightmost) untrusted entry it finds is 10.30.70.20 - the edge host -
+# not the real client one step further left, so every request looked
+# like it came from the edge host itself. Listing 10.30.70.20 here too
+# tells it to keep walking past that hop and return the real client.
+#
+# 10.30.70.20 names the *edge* host this CT sits behind, not this CT
+# itself - if the edge topology ever changes, this value has to change
+# with it, not with this CT's own address.
+ExecStart=/opt/fpga-remote-lab/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --proxy-headers --forwarded-allow-ips=127.0.0.1,10.30.70.20
 Restart=always
 RestartSec=3
 User=root
