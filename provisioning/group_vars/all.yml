@@ -103,3 +103,8 @@ agent_interval_seconds: 30
 agent_include_jtag: false
 # Internal HTTP to the portal on the lab network - no cert to verify.
 agent_verify_tls: false
+# How often the agent checks a managed repo against GitHub (see
+# agent/repos.py) - deliberately decoupled from agent_interval_seconds:
+# a repo check is a real network round trip GitHub rate-limits, unlike a
+# hardware scan, so there is no reason to run it nearly as often.
+agent_repo_check_interval_seconds: 300

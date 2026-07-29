@@ -18,18 +18,21 @@ this same playbook; getting it right here is what makes those thin.
      you / the portal
             │  ssh (root/password on first contact, then a key)
             ▼
-   ┌──────────────────────────  shuttle (Proxmox VE host)  ──────────────┐
-   │                                                                     │
-   │   LXC: lab (docker)                      LXC: agent                 │
-   │   ├─ Docker Engine (get.docker.com)      ├─ git clone agent repo    │
-   │   ├─ git clone hardware repo             ├─ /etc/fpga-lab-agent/    │
-   │   ├─ build|pull board images            │     agent.conf + agent.env│
-   │   ├─ Quartus (Intel boards, BYO)         └─ systemd: fpga-lab-agent  │
-   │   └─ docker compose up <this shuttle's boards>          │           │
-   └────────────────────────────────────────────────────────┼───────────┘
-                                                             │ phone-home
-                                                             ▼
-                                               central portal  /inventory/report
+   ┌───────────────────  shuttle (Proxmox VE host)  ────────────────────┐
+   │                                                                    │
+   │  LXC: lab (docker)                   LXC: agent                    │
+   │  ├─ Docker Engine (get.docker.com)   ├─ git clone agent repo       │
+   │  ├─ git clone hardware repo          ├─ /etc/fpga-lab-agent/       │
+   │  ├─ build|pull board images          │    agent.conf + agent.env   │
+   │  ├─ Quartus (Intel boards, BYO)      ├─ systemd: fpga-lab-agent    │
+   │  └─ docker compose up <boards>       │                       │     │
+   │       ▲                              │                       │     │
+   │       │  ssh, forced command only    │                       │     │
+   │       └──── (status | update) ───────┘                       │     │
+   └──────────────────────────────────────────────────────────────┼─────┘
+                                                                  │ phone-home
+                                                                  ▼
+                                                    central portal  /inventory/report
 ```
 
 Nothing here is copied from the master. A new adopter of the open-source
@@ -49,6 +52,56 @@ public sources — there is no 10 GB blob anyone has to host.
   `quartus_installer_path` at it. Arty (Xilinx) needs none of this — its
   toolchain (openFPGALoader + openocd) is open source and baked into the
   `fpga-lab-z7` image from the hardware repo's `Dockerfile.z7`.
+
+## How remote updates reach a shuttle
+
+Once a shuttle is provisioned, nobody should have to SSH into it to ship
+a lab change. The Fleet page shows each managed git repo's distance from
+GitHub, and an admin clicking **Update** there is what applies it. The
+plumbing behind that button is set up here, and it is worth understanding
+before changing any of it.
+
+Two repos are watched, and they are reached very differently:
+
+| repo | where the checkout is | how the agent reaches it |
+| --- | --- | --- |
+| `agent` | the agent container itself | local `git` — no key, no network hop |
+| `hardware` | the **lab** container | SSH, with the key this playbook generates |
+
+The agent cannot simply run `git` and `docker` on the lab container's
+checkout, because it deliberately has no view of it: the two are separate
+LXCs, and the agent's systemd unit runs under `ProtectSystem=strict` with
+no docker socket. That separation is the point — a compromised
+hardware-scanning process must not be able to touch the boards or the
+sessions running on them.
+
+So the playbook opens exactly one hole in that wall, and makes it as
+narrow as an SSH key can be:
+
+1. It generates a per-shuttle ed25519 keypair, cached in
+   `local_secrets_dir` on the controller so re-running the playbook does
+   not rotate a key the lab container already trusts.
+2. The **public** half goes into the lab container's
+   `authorized_keys` — behind `command="/opt/fpga-lab/deploy/agent-ssh-endpoint.sh"`
+   plus `restrict`, `no-pty` and friends. A *forced command* means the
+   requested command is ignored: whatever the caller asks for, sshd runs
+   that one script, with the request left in `$SSH_ORIGINAL_COMMAND` for
+   the script to accept or refuse. The script accepts exactly two words,
+   `status` and `update`, and refuses everything else.
+3. The **private** half goes into the agent container at
+   `/etc/fpga-lab-agent/hardware_update_key`, mode 0600, and the staged
+   copies on the shuttle are shredded.
+
+The worth of that key if it is ever stolen is therefore "run one of two
+fixed actions against this one lab container" — never a shell, never
+`scp`, never a port forward.
+
+`ssh_host` for this hop is the lab container's address, which is only
+known ahead of time when `lab_ip` is static. A DHCP shuttle gets **no**
+`[repo:hardware]` section in `agent.conf` at all; the agent then reports
+only its own repo and nothing else breaks. Give that shuttle a static
+`lab_ip` and re-run, or add the section by hand once its address is
+known.
 
 ## Prerequisites (the one manual, physical step)
 
@@ -95,6 +148,7 @@ raw `/dev/bus/usb/...` paths, which renumber on replug.
 | `templates/configure-lab.sh.j2` | runs *inside* the lab LXC: docker, clone, build, up |
 | `templates/agent.conf.j2` / `agent.env.j2` | agent config; token kept out of world-readable files |
 | `templates/configure-agent.sh.j2` | runs *inside* the agent LXC: clone, install, enable |
+| `<local_secrets_dir>/<shuttle>_hardware_update_key` | not in this repo — the cached update keypair, see [How remote updates reach a shuttle](#how-remote-updates-reach-a-shuttle) |
 
 No Ansible Galaxy collections are required — the play drives Proxmox
 through the `pct` CLI over the SSH connection, exactly as an admin would.

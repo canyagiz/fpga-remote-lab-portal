@@ -14,3 +14,32 @@ include_jtag = {{ agent_include_jtag | string | lower }}
 # Internal HTTP to the portal on the lab network - no certificate to
 # verify on this hop.
 verify_tls = {{ agent_verify_tls | string | lower }}
+
+repo_check_interval_seconds = {{ agent_repo_check_interval_seconds }}
+
+# This agent's own code - always watched, no SSH needed (it's a local
+# git repo in this very container).
+[repo:agent]
+kind = agent
+path = /opt/fpga-remote-lab-agent
+
+{% if hardware_update_ssh_host | length > 0 %}
+# The sibling lab container's checkout of the hardware repo. Reached
+# over SSH (this agent has no filesystem/docker access to that
+# container by design) against the fixed forced-command endpoint at
+# /opt/fpga-lab/deploy/agent-ssh-endpoint.sh in that repo - see
+# provisioning/README.md for how hardware_update_key was generated and
+# installed there.
+[repo:hardware]
+kind = hardware
+path = /opt/fpga-lab
+ssh_host = {{ hardware_update_ssh_host }}
+ssh_user = root
+ssh_key_path = /etc/fpga-lab-agent/hardware_update_key
+{% else %}
+# No [repo:hardware] section: lab_ip was empty for this shuttle (DHCP),
+# so there was no fixed address to point ssh_host at when this was
+# provisioned. Add one by hand once the lab container's actual address
+# is known - see provisioning/README.md - or re-run this playbook after
+# giving it a static lab_ip.
+{% endif %}

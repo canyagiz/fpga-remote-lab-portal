@@ -7,7 +7,15 @@ export DEBIAN_FRONTEND=noninteractive
 
 echo "==> Base packages"
 apt-get update -qq
-apt-get install -y --no-install-recommends git python3 python3-pip ca-certificates
+packages="git python3 python3-pip ca-certificates"
+{% if hardware_update_ssh_host | length > 0 %}
+# openssh-client is not optional on a shuttle with a hardware repo: it is
+# the entire transport agent/repos.py uses to reach the lab container.
+# Most LXC templates already carry it, but "most" is not something to
+# build a feature on.
+packages="$packages openssh-client"
+{% endif %}
+apt-get install -y --no-install-recommends $packages
 
 echo "==> Agent repo"
 if [ ! -d /opt/fpga-remote-lab-agent/.git ]; then
@@ -24,6 +32,19 @@ install -d -m 0755 /etc/fpga-lab-agent
 install -m 0600 /root/agent.conf /etc/fpga-lab-agent/agent.conf
 install -m 0600 /root/agent.env  /etc/fpga-lab-agent/agent.env
 shred -u /root/agent.env 2>/dev/null || rm -f /root/agent.env
+
+{% if hardware_update_ssh_host | length > 0 %}
+echo "==> Hardware-repo update key (this agent's only access to the lab container)"
+# Lets this agent check/apply hardware-repo updates over SSH, against
+# the fixed forced-command endpoint the lab container's authorized_keys
+# restricts it to (deploy/agent-ssh-endpoint.sh in the hardware repo) -
+# see provisioning/README.md for the full trust model. Not present at
+# all on a shuttle where this wasn't wired up (older shuttle, or the key
+# generation step was skipped) - agent/config.py simply reports no
+# "hardware" repo status in that case, nothing else changes.
+install -m 0600 /root/hardware_update_key /etc/fpga-lab-agent/hardware_update_key
+shred -u /root/hardware_update_key 2>/dev/null || rm -f /root/hardware_update_key
+{% endif %}
 
 echo "==> systemd service"
 install -m 0644 /opt/fpga-remote-lab-agent/deploy/fpga-lab-agent.service \
