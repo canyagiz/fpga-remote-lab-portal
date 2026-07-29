@@ -791,3 +791,10 @@ export interface Announcement {
   created_at: string;
   has_image: boolean;
 }
+
+/** One image dropped into an announcement body while it was being written.
+ *  Not tied to an announcement row - `url` is what goes into the markdown. */
+export interface AnnouncementMedia {
+  filename: string;
+  url: string;
+}

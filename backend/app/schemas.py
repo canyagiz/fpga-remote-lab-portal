@@ -1473,6 +1473,15 @@ class AnnouncementOut(BaseModel):
     has_image: bool
 
 
+class AnnouncementMediaOut(BaseModel):
+    """An image dropped into the editor body. The url is what gets written
+    into the markdown as ![](url), so it has to be the path the browser can
+    fetch later, not the on-disk location."""
+
+    filename: str
+    url: str
+
+
 # Both of these reference a model defined further down the file, so their
 # forward references cannot resolve at class-creation time.
 GroupDetailOut.model_rebuild()

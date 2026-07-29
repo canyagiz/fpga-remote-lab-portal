@@ -156,4 +156,30 @@
       animation: none;
     }
   }
+
+  /* RichMarkdownEditor. The editing surface carries .markdown-body too, so
+     a draft is styled by the rules above and reads the way the posted
+     announcement will. Only what exists exclusively while editing lives
+     here. */
+  .tiptap:focus {
+    outline: none;
+  }
+  .tiptap :where(p, h2, h3, ul, ol, blockquote):first-child {
+    margin-top: 0;
+  }
+  /* The Placeholder extension marks the empty document and puts the text
+     in data-placeholder; it renders nothing without this rule. */
+  .tiptap p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    color: var(--muted-foreground);
+    float: left;
+    height: 0;
+    pointer-events: none;
+  }
+  /* Clicking an image selects the node rather than placing a caret, which
+     is invisible unless the selection is drawn. */
+  .tiptap .ProseMirror-selectednode {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
 }

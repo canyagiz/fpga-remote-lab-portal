@@ -10,12 +10,17 @@ are two views of the same table, not separate concerns.
 
 Body is markdown - rendered on the frontend detail page - so images
 inside the text work through the standard `![alt](url)` syntax with no
-extra field needed for them. The one extra field, image_filename, is
-just the optional cover shown on the tile and at the top of the detail
-page.
+extra field needed for them. Those inline images are uploaded through
+/admin/media while the author is still typing (the announcement row does
+not exist yet, so they cannot be keyed by announcement id) and land in
+the same media directory under an `inline-<uuid>` name. The one extra
+column, image_filename, is just the optional cover shown on the tile and
+at the top of the detail page.
 """
 
+import re
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -26,7 +31,7 @@ from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user, require_admin
 from app.models import Announcement, User
-from app.schemas import AnnouncementOut, AnnouncementUpdate, MessageOut
+from app.schemas import AnnouncementMediaOut, AnnouncementOut, AnnouncementUpdate, MessageOut
 
 router = APIRouter(prefix="/announcements", tags=["announcements"])
 
@@ -34,6 +39,15 @@ router = APIRouter(prefix="/announcements", tags=["announcements"])
 # is a landing-page tile, not a general file host.
 _ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+# Inline (in-body) images get this prefix so they never collide with the
+# `<announcement_id>.<ext>` cover images sharing the directory.
+_INLINE_PREFIX = "inline-"
+# What a media filename coming back in from a URL is allowed to look like.
+# No slashes and no percent-escapes get through, which is what keeps
+# /media/{filename} from being a directory traversal.
+_MEDIA_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+_MEDIA_URL_PREFIX = "/api/announcements/media/"
 
 
 def _media_root() -> Path:
@@ -70,7 +84,9 @@ def _split_md_title(text: str) -> tuple[str, str]:
     return "", text.strip()
 
 
-async def _store_image(announcement_id: int, image: UploadFile) -> str:
+async def _read_image(image: UploadFile) -> tuple[bytes, str]:
+    """Shared gate for both upload paths: an allowed extension and a size
+    a landing-page tile can justify. Returns the bytes and the extension."""
     ext = (image.filename or "").rsplit(".", 1)[-1].lower() if "." in (image.filename or "") else ""
     if ext not in _ALLOWED_IMAGE_EXTENSIONS:
         raise HTTPException(
@@ -80,6 +96,11 @@ async def _store_image(announcement_id: int, image: UploadFile) -> str:
     raw = await image.read(_MAX_IMAGE_BYTES + 1)
     if len(raw) > _MAX_IMAGE_BYTES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Image too large (max 8 MB)")
+    return raw, ext
+
+
+async def _store_image(announcement_id: int, image: UploadFile) -> str:
+    raw, ext = await _read_image(image)
     root = _media_root()
     # Drop any stale image left over from a different extension - one
     # cover image per announcement, not one per extension ever uploaded.
@@ -97,6 +118,35 @@ def _delete_image(announcement: Announcement) -> None:
     path.unlink(missing_ok=True)
 
 
+def _inline_media_names(body: str) -> set[str]:
+    """The inline images a body actually points at, by filename."""
+    return {
+        name
+        for name in re.findall(rf"{re.escape(_MEDIA_URL_PREFIX)}([A-Za-z0-9._-]+)", body or "")
+        if _MEDIA_NAME_RE.match(name)
+    }
+
+
+def _delete_orphaned_inline_media(db: Session, body: str, keep_announcement_id: int) -> None:
+    """Drop in-body images that no *other* announcement still references.
+
+    Called when an announcement is deleted. The same file can legitimately
+    appear in two bodies (an admin copying markdown from one notice into
+    another), so a reference count over the remaining rows decides, rather
+    than deleting everything the departing body mentioned.
+    """
+    candidates = _inline_media_names(body)
+    if not candidates:
+        return
+    others = db.scalars(select(Announcement.body).where(Announcement.id != keep_announcement_id))
+    still_used: set[str] = set()
+    for other_body in others:
+        still_used |= _inline_media_names(other_body)
+    root = _media_root()
+    for name in candidates - still_used:
+        (root / name).unlink(missing_ok=True)
+
+
 @router.get("", response_model=list[AnnouncementOut])
 def list_announcements(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     """What the landing page shows - active only, newest first."""
@@ -112,6 +162,45 @@ def list_announcements(db: Session = Depends(get_db), _: User = Depends(get_curr
 def list_all_announcements(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     """Everything, active or not, for the management page."""
     return [_to_out(a) for a in db.scalars(select(Announcement).order_by(Announcement.created_at.desc()))]
+
+
+@router.get("/media/{filename}")
+def get_announcement_media(filename: str, _: User = Depends(get_current_user)):
+    """Serves an image that was dropped into a body while it was being
+    written. Declared above the `/{announcement_id}` routes so a literal
+    "media" segment is never read as an id.
+
+    Same audience as the announcements themselves: logged-in users. The
+    filename is matched against a strict pattern and the resolved path is
+    re-checked against the media root, so nothing outside that directory
+    is reachable even if the pattern is ever loosened.
+    """
+    if not _MEDIA_NAME_RE.match(filename):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such image")
+    root = _media_root()
+    path = (root / filename).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such image")
+    return FileResponse(path)
+
+
+@router.post("/admin/media", response_model=AnnouncementMediaOut, status_code=201)
+async def upload_announcement_media(
+    image: UploadFile = File(...),
+    _: User = Depends(require_admin),
+):
+    """Takes one image dropped/pasted into the editor and hands back the URL
+    to embed in the markdown.
+
+    Deliberately not tied to an announcement id: the editor uploads while
+    the author is still composing, so the row does not exist yet. The cost
+    is that abandoning a draft leaves the file behind; deleting an
+    announcement cleans up the ones its body referenced.
+    """
+    raw, ext = await _read_image(image)
+    filename = f"{_INLINE_PREFIX}{uuid4().hex}.{ext}"
+    (_media_root() / filename).write_bytes(raw)
+    return AnnouncementMediaOut(filename=filename, url=f"{_MEDIA_URL_PREFIX}{filename}")
 
 
 @router.get("/{announcement_id}", response_model=AnnouncementOut)
@@ -209,6 +298,7 @@ def update_announcement(
 def delete_announcement(announcement_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     announcement = _get_announcement(db, announcement_id)
     _delete_image(announcement)
+    _delete_orphaned_inline_media(db, announcement.body, announcement.id)
     db.delete(announcement)
     db.commit()
     return MessageOut(success=True, message="Announcement deleted")

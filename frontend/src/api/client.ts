@@ -1,6 +1,7 @@
 import {
   AdminEntry,
   Announcement,
+  AnnouncementMedia,
   Board,
   Deployment,
   Device,
@@ -586,6 +587,15 @@ export const createAnnouncement = (data: {
   if (data.mdFile) form.append("md_file", data.mdFile);
   if (data.image) form.append("image", data.image);
   return postForm<Announcement>("/api/announcements/admin", form);
+};
+
+// An image dropped into the editor body, uploaded before the announcement
+// itself exists - so it is addressed by the filename that comes back, not
+// by an announcement id.
+export const uploadAnnouncementMedia = (image: File) => {
+  const form = new FormData();
+  form.append("image", image);
+  return postForm<AnnouncementMedia>("/api/announcements/admin/media", form);
 };
 
 export const uploadAnnouncementImage = (id: number, image: File) => {

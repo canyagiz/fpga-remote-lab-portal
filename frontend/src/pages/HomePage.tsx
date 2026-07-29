@@ -42,38 +42,50 @@ export default function HomePage() {
         <PartnersMarquee />
       </section>
 
-      {/* Only rendered once there is something to say - an empty
-          announcements list leaves no trace on the page. */}
-      {announcements.length > 0 && (
+      {/* Always present for a logged-in user, even with nothing to show:
+          a heading that comes and goes makes the page look broken, and
+          "nothing announced" is itself worth saying. Still hidden from
+          logged-out visitors, who never get the list in the first place. */}
+      {user && (
         <section className="pb-10">
           <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
             <Megaphone className="h-5 w-5 text-primary" />
             Announcements
           </h2>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-            {announcements.map((a) => (
-              <Link key={a.id} to={`/announcements/${a.id}`} className="group block">
-                <Card className="h-full overflow-hidden transition-shadow hover:shadow-md">
-                  <div className="aspect-square w-full overflow-hidden bg-muted">
-                    {a.has_image ? (
-                      <img
-                        src={api.announcementImageUrl(a.id)}
-                        alt=""
-                        className="h-full w-full object-cover transition-transform group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center">
-                        <Megaphone className="h-8 w-8 text-muted-foreground/40" />
-                      </div>
-                    )}
-                  </div>
-                  <CardContent className="p-3">
-                    <p className="line-clamp-2 text-sm font-medium">{a.title}</p>
-                  </CardContent>
-                </Card>
-              </Link>
-            ))}
-          </div>
+          {announcements.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 px-6 py-10 text-center">
+              <Megaphone className="h-7 w-7 text-muted-foreground/40" />
+              <p className="text-sm font-medium">No announcements right now</p>
+              <p className="max-w-sm text-sm text-muted-foreground">
+                Maintenance windows, new labs and term reminders show up here when there are any.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+              {announcements.map((a) => (
+                <Link key={a.id} to={`/announcements/${a.id}`} className="group block">
+                  <Card className="h-full overflow-hidden transition-shadow hover:shadow-md">
+                    <div className="aspect-square w-full overflow-hidden bg-muted">
+                      {a.has_image ? (
+                        <img
+                          src={api.announcementImageUrl(a.id)}
+                          alt=""
+                          className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center">
+                          <Megaphone className="h-8 w-8 text-muted-foreground/40" />
+                        </div>
+                      )}
+                    </div>
+                    <CardContent className="p-3">
+                      <p className="line-clamp-2 text-sm font-medium">{a.title}</p>
+                    </CardContent>
+                  </Card>
+                </Link>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
