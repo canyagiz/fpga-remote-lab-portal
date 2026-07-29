@@ -1,7 +1,7 @@
 """How long a user gets on a board, and who wins when two want it.
 
-Until now every session on every board lasted exactly
-`settings.session_duration_seconds` for everybody. That is the right
+Absent a group grant, every session defaults to the flat Demo/Lab length
+from services/availability.py::session_length_for. That is the right
 default and stays the fallback, but it cannot express the things a
 teaching lab actually needs: a first-year course that only needs two
 minutes on a heavily shared board, a thesis student who needs twenty, or
@@ -19,8 +19,8 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.config import settings
-from app.models import GroupLabPermission, Lab, Reservation, User
+from app.models import GroupLabPermission, Lab, Reservation, ReservationAccessType, User
+from app.services.availability import session_length_for
 from app.services.groups import quota_group_ids
 
 # Used for anyone with no group quota on this lab. Deliberately mid-range
@@ -40,7 +40,7 @@ class LabQuota:
     source_group_id: int | None
 
 
-def resolve(db: Session, user: User, lab: Lab) -> LabQuota:
+def resolve(db: Session, user: User, lab: Lab, access_type: ReservationAccessType) -> LabQuota:
     """The quota in force for this user on this lab.
 
     With several applicable grants (a user in two courses, or a course
@@ -69,7 +69,7 @@ def resolve(db: Session, user: User, lab: Lab) -> LabQuota:
             )
 
     return LabQuota(
-        time_allowed_seconds=settings.session_duration_seconds,
+        time_allowed_seconds=int(session_length_for(access_type).total_seconds()),
         priority=DEFAULT_PRIORITY,
         initialization_in_accounting=False,
         source_group_id=None,

@@ -33,7 +33,7 @@ labs:
     name: "Cyclone V Lab"
     description: "Access an FPGA board with a Cyclone V FPGA for image processing"
     image_url: "/labs/EduPow_CV.jpg"
-    backend_url: "http://10.30.70.23:5002"
+    backend_url: "http://10.30.70.26:5002"
     keywords: ["fpga", "electronics", "image processing", "cyclone5"]
     features: ["feature1", "feature2"]
     is_public: false

@@ -59,6 +59,44 @@ class ReservationAccessType(str, enum.Enum):
     lab = "lab"
 
 
+class ObjectiveMetric(str, enum.Enum):
+    """What a completion criterion counts, and where that count comes from.
+
+    Deliberately code-defined rather than free text: every member is bound
+    to a specific piece of hardware traffic the observing proxy knows how
+    to read (see services/objectives.py::record_action). An admin composes
+    criteria out of these - the wording, the target and whether it is
+    required are theirs to edit - but inventing a new metric means
+    teaching the proxy to derive it first, which is a code change by
+    definition.
+    """
+
+    # Arty MNIST demo. Counted on the transition of read_leds'
+    # result_ready flag from false to true, not on every poll that reports
+    # true - the lab page keeps polling the same ready result until the
+    # user presses Reset, so counting polls would count one inference many
+    # times over.
+    inference_completed = "inference_completed"
+    # The same transition, but only when the image sent to the board for
+    # that run was the user's own drawing (send_current_image's `custom`
+    # flag) rather than one of the ten preset MNIST digits.
+    inference_custom_drawing = "inference_custom_drawing"
+    drawing_created = "drawing_created"
+    # Lab mode, any board: an upload the hardware host confirmed it
+    # actually programmed. Reuses the signal already recorded on
+    # UploadedBitstream.programmed_ok.
+    bitstream_programmed_ok = "bitstream_programmed_ok"
+    # Cyclone image-processing demo: how many of the three pre-built
+    # experiments (invert, sharpen, edge) were programmed at least once.
+    experiment_programmed = "experiment_programmed"
+    # Cyclone: how many *distinct* images of the carousel were looked at.
+    # The hardware's image-navigation replies carry no index, so this is
+    # counted from a virtual cursor the proxy keeps (next +1, last -1,
+    # home to 0, end to the far end) - which is what stops next/last
+    # bouncing between the same two images from satisfying it.
+    images_visited = "images_visited"
+
+
 class TwoFactorType(str, enum.Enum):
     email = "email"
 
@@ -211,6 +249,21 @@ class Reservation(Base):
     # "never used" signal the admin usage log shows.
     origin_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Running tally of what the user actually did with the board, keyed by
+    # ObjectiveMetric value, plus the small amount of bookkeeping needed to
+    # derive those tallies from a stream of hardware requests (the last
+    # read_leds ready flag, whether the image now loaded is a custom
+    # drawing, the virtual image cursor). Kept denormalised here, next to
+    # the reservation, so rendering progress is one row read rather than a
+    # scan of the event log - reservation_events stays the raw record.
+    objectives_state: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # Stamped once, the first moment every *required* criterion for this
+    # lab and mode is satisfied, and never cleared afterwards. Separate
+    # from status on purpose: status answers "is this booking still
+    # holding the board", this answers "did the student do the work" -
+    # conflating them would have made every queue, sweep and calendar
+    # decision depend on coursework.
+    objectives_completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="reservations")
     lab: Mapped["Lab"] = relationship(back_populates="reservations")
@@ -737,6 +790,91 @@ class UploadedBitstream(Base):
 
     user: Mapped["User"] = relationship()
     lab: Mapped["Lab"] = relationship()
+    reservation: Mapped["Reservation"] = relationship()
+
+
+class LabObjective(Base):
+    """One completion criterion for one board in one mode.
+
+    Exists because "completed" used to mean only that a booking closed
+    cleanly - a session where the user clicked Access and left one second
+    later was indistinguishable from one where they worked through the
+    whole experiment. A criterion turns the thing being taught into
+    something the portal can observe: not "was the board held", but "were
+    five inferences actually run, two of them on a digit the student drew
+    themselves".
+
+    Rows are per (lab, access_type) because the same physical board asks
+    for entirely different work in Demo and Lab mode. A lab with no rows
+    here behaves exactly as it did before this table existed: no panel, no
+    warning, nothing recorded.
+    """
+
+    __tablename__ = "lab_objectives"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lab_id: Mapped[int] = mapped_column(ForeignKey("labs.id", ondelete="CASCADE"), index=True)
+    access_type: Mapped[ReservationAccessType] = mapped_column(
+        Enum(ReservationAccessType), default=ReservationAccessType.demo
+    )
+    # Stable identifier used by the progress payload and the widget; the
+    # label is what the student reads and can be reworded freely without
+    # orphaning anything that refers to the criterion.
+    key: Mapped[str] = mapped_column(String(50))
+    label: Mapped[str] = mapped_column(String(200))
+    metric: Mapped[ObjectiveMetric] = mapped_column(Enum(ObjectiveMetric))
+    target: Mapped[int] = mapped_column(Integer, default=1)
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    # False makes a criterion advisory: it is shown and counted, but an
+    # unmet one neither blocks the "you have unfinished work" prompt nor
+    # keeps the session from being recorded as complete. Useful for the
+    # stretch goal you want visible without making it a requirement.
+    is_required: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Retiring a criterion by clearing this, rather than deleting the row,
+    # keeps historical sessions interpretable - objectives_state on old
+    # reservations still refers to it.
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    lab: Mapped["Lab"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("lab_id", "access_type", "key", name="uq_lab_objective_key"),
+    )
+
+
+class ReservationEvent(Base):
+    """One observed hardware action inside a session.
+
+    The raw record behind objectives_state: every tracked request the
+    observing proxy forwarded to the board (see
+    routers/hardware_proxy.py::proxy_tracked_action), with whatever small
+    detail was needed to interpret it. Progress could be recomputed from
+    this alone; it is kept because a bare counter cannot answer the
+    questions an instructor actually asks - in what order did they work,
+    where did they get stuck, how long between programming the board and
+    looking at the result.
+
+    Same cascade reasoning as UploadedBitstream: an event is an artefact
+    *of* a session and has no meaning once that session row is gone.
+    """
+
+    __tablename__ = "reservation_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    reservation_id: Mapped[int] = mapped_column(
+        ForeignKey("reservations.id", ondelete="CASCADE"), index=True
+    )
+    # The hardware path that was called (e.g. "read_leds"), not a metric
+    # name: one action can feed several metrics, and an action nothing
+    # currently counts is still worth recording for the timeline.
+    kind: Mapped[str] = mapped_column(String(50))
+    # Small, action-specific detail - the digit the board returned, the
+    # index of the drawing that was used. Deliberately not the whole
+    # request: this table gets a row per click of a live session.
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
     reservation: Mapped["Reservation"] = relationship()
 
 

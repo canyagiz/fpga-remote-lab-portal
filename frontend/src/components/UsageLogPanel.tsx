@@ -33,6 +33,28 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${tone}`}>{status}</span>;
 }
 
+/** How much of the work the board asked for actually got done.
+ *
+ * A dash, not a zero, when the board has no criteria configured for that
+ * mode: nothing was asked of the session, so it neither passed nor
+ * failed. This is the column that answers the question the status badge
+ * cannot - a one-second session and a full walkthrough both close as
+ * "completed". */
+function ProgressCell({ total, done, complete }: { total: number; done: number; complete: boolean }) {
+  if (!total) return <span className="text-muted-foreground">—</span>;
+  const tone = complete
+    ? "bg-emerald-100 text-emerald-800"
+    : done > 0
+      ? "bg-amber-100 text-amber-800"
+      : "bg-slate-100 text-slate-600";
+  return (
+    <span className={`rounded px-1.5 py-0.5 text-xs font-medium tabular-nums ${tone}`}>
+      {done}/{total}
+      {complete ? " ✓" : ""}
+    </span>
+  );
+}
+
 /**
  * The filtered session log, and the detail view behind each row.
  *
@@ -238,6 +260,7 @@ export default function UsageLogPanel({ scope }: { scope: "admin" | "instructor"
               <TableHead>Length</TableHead>
               <TableHead>Origin</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>Progress</TableHead>
               <TableHead>Files</TableHead>
               <TableHead />
             </TableRow>
@@ -260,6 +283,13 @@ export default function UsageLogPanel({ scope }: { scope: "admin" | "instructor"
                 <TableCell>
                   <StatusBadge status={row.status} />
                 </TableCell>
+                <TableCell>
+                  <ProgressCell
+                    total={row.objectives_total}
+                    done={row.objectives_done}
+                    complete={row.objectives_complete}
+                  />
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   {row.bitstream_count || "—"}
                 </TableCell>
@@ -272,7 +302,7 @@ export default function UsageLogPanel({ scope }: { scope: "admin" | "instructor"
             ))}
             {page && !page.rows.length && (
               <TableRow>
-                <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
+                <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
                   No sessions match these filters.
                 </TableCell>
               </TableRow>
@@ -344,6 +374,62 @@ export default function UsageLogPanel({ scope }: { scope: "admin" | "instructor"
                 <p className="text-xs uppercase tracking-wide text-muted-foreground">Browser</p>
                 <p className="break-all text-xs">{detail.user_agent ?? "—"}</p>
               </div>
+
+              {detail.objectives.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-sm font-semibold">
+                    Objectives ({detail.objectives_done}/{detail.objectives_total})
+                  </h4>
+                  <ul className="space-y-1 text-sm">
+                    {detail.objectives.map((objective) => (
+                      <li key={objective.key} className="flex items-center gap-2">
+                        <span
+                          className={
+                            objective.done ? "text-emerald-600" : "text-muted-foreground"
+                          }
+                        >
+                          {objective.done ? "✓" : "○"}
+                        </span>
+                        <span className={objective.done ? "" : "text-muted-foreground"}>
+                          {objective.label}
+                          {objective.is_required ? "" : " (optional)"}
+                        </span>
+                        <span className="ml-auto tabular-nums text-xs text-muted-foreground">
+                          {objective.current}/{objective.target}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {detail.events.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-sm font-semibold">
+                    What happened ({detail.events.length})
+                  </h4>
+                  {/* The ordered record of what the session did with the
+                      board - the part that explains a score rather than
+                      just reporting it. Scrolls: a busy session produces
+                      dozens of these. */}
+                  <ul className="max-h-48 space-y-1 overflow-y-auto rounded border border-border p-2 font-mono text-xs">
+                    {detail.events.map((event, index) => (
+                      <li key={index} className="flex gap-2">
+                        <span className="shrink-0 text-muted-foreground">
+                          {new Date(`${event.created_at}Z`).toLocaleTimeString()}
+                        </span>
+                        <span className="font-medium">{event.kind}</span>
+                        <span className="truncate text-muted-foreground">
+                          {Object.entries(event.payload)
+                            .filter(([, value]) => value !== null && value !== undefined)
+                            .map(([key, value]) => `${key}=${value}`)
+                            .join(" ")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div>
                 <h4 className="mb-2 text-sm font-semibold">

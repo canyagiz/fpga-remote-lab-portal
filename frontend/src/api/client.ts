@@ -33,6 +33,9 @@ import {
   GroupMember,
   Invitation,
   InvitationInfo,
+  LabObjective,
+  ObjectiveMetric,
+  ObjectiveMetricInfo,
   InvitationRedemption,
   PlagiarismReport,
   Quota,
@@ -399,6 +402,35 @@ export const getAdminUsage = (filters: UsageFilters = {}) =>
   get<UsagePage>(`/api/admin/usage${query(filters)}`);
 export const getAdminUsageDetail = (reservationId: number) =>
   get<UsageDetail>(`/api/admin/usage/${reservationId}`);
+
+// --- admin: lab completion criteria ---
+
+export const getObjectiveMetrics = () =>
+  get<ObjectiveMetricInfo[]>("/api/admin/objective-metrics");
+export const getObjectives = (params: { lab_id?: number; access_type?: AccessType } = {}) =>
+  get<LabObjective[]>(`/api/admin/objectives${query(params)}`);
+export const createObjective = (data: {
+  lab_id: number;
+  access_type: AccessType;
+  key: string;
+  label: string;
+  metric: ObjectiveMetric;
+  target: number;
+  order_index?: number;
+  is_required?: boolean;
+}) => post<LabObjective>("/api/admin/objectives", data);
+export const updateObjective = (
+  id: number,
+  data: Partial<{
+    label: string;
+    metric: ObjectiveMetric;
+    target: number;
+    order_index: number;
+    is_required: boolean;
+    enabled: boolean;
+  }>,
+) => request<LabObjective>(`/api/admin/objectives/${id}`, { method: "PATCH", body: JSON.stringify(data) });
+export const deleteObjective = (id: number) => del<MessageResponse>(`/api/admin/objectives/${id}`);
 
 // --- admin: groups ---
 

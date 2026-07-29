@@ -13,11 +13,11 @@ from app.models import Lab, Reservation, ReservationStatus, User
 from app.schemas import CalendarEntryOut, JoinQueueRequest, ReservationCreate, ReservationOut
 from app.services.availability import (
     ACCESS_GRACE_PERIOD as _ACCESS_GRACE_PERIOD,
-    SESSION_LENGTH as _SESSION_LENGTH,
     access_deadline as _access_deadline,
     overlapping_own_reservation as _overlapping_own_reservation,
     overlapping_reservation as _overlapping_reservation,
     reservation_window as _reservation_window,
+    session_length_for as _session_length_for,
 )
 from app.services.queue import renumber_queue
 from app.services import deployments
@@ -81,7 +81,11 @@ def _to_out(reservation: Reservation) -> ReservationOut:
         queue_position=reservation.queue_position,
         created_at=reservation.created_at,
         usage_start_time=_utc(usage_start) if usage_start is not None else None,
-        session_ends_at=_utc(hardware_start + _SESSION_LENGTH) if hardware_start is not None else None,
+        session_ends_at=(
+            _utc(hardware_start + _session_length_for(reservation.access_type))
+            if hardware_start is not None
+            else None
+        ),
         access_deadline=_utc(deadline) if deadline is not None else None,
     )
 
@@ -185,7 +189,7 @@ def make_reservation(
     # any other open reservation for this board - a plain (date, time)
     # equality check missed a 10:28-10:32 booking followed by a 10:30-10:34
     # one: different start times, but two real overlapping hardware sessions.
-    scheduled_end = scheduled_at + _SESSION_LENGTH
+    scheduled_end = scheduled_at + _session_length_for(payload.access_type)
     if _overlapping_reservation(db, payload.lab_id, scheduled_at, scheduled_end) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -239,7 +243,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
       reservation - the caller's own future booking, or anyone else's.
     """
     now = datetime.utcnow()
-    window_end = now + _SESSION_LENGTH
+    window_end = now + _session_length_for(payload.access_type)
 
     active_own = db.scalar(
         select(Reservation).where(
@@ -380,7 +384,7 @@ def complete_lab_usage(
     # completed instead of expired.
     if (
         reservation.usage_start_time is not None
-        and datetime.utcnow() - reservation.usage_start_time > _SESSION_LENGTH
+        and datetime.utcnow() - reservation.usage_start_time > _session_length_for(reservation.access_type)
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

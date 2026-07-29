@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Reservation, ReservationStatus
+from app.models import Reservation, ReservationAccessType, ReservationStatus
 
 # Every time value handled here is naive UTC: usage_start_time comes
 # straight from datetime.utcnow(), and reservation_date/reservation_time
@@ -12,7 +12,21 @@ from app.models import Reservation, ReservationStatus
 # localToUtcParts). Callers re-attach tzinfo=utc only at the response
 # boundary (schemas), never in here.
 
-SESSION_LENGTH = timedelta(seconds=settings.session_duration_seconds)
+
+def session_length_for(access_type: ReservationAccessType) -> timedelta:
+    """How long a session of this access type occupies the board for -
+    both the actual hardware session length and the calendar slot width
+    used for overlap/availability checks below. Demo is a short,
+    button-driven walkthrough over pre-built bitstreams; Lab hands over
+    full programming control and reasonably takes longer."""
+    seconds = (
+        settings.demo_session_duration_seconds
+        if access_type == ReservationAccessType.demo
+        else settings.lab_session_duration_seconds
+    )
+    return timedelta(seconds=seconds)
+
+
 ACCESS_GRACE_PERIOD = timedelta(seconds=settings.access_grace_period_seconds)
 
 
@@ -43,7 +57,7 @@ def reservation_window(reservation: Reservation) -> tuple[datetime, datetime] | 
         start = datetime.combine(reservation.reservation_date, reservation.reservation_time)
     else:
         return None
-    return start, start + SESSION_LENGTH
+    return start, start + session_length_for(reservation.access_type)
 
 
 def open_windows(db: Session, lab_id: int, exclude_id: int | None = None) -> list[tuple[datetime, datetime]]:
@@ -117,10 +131,16 @@ def overlapping_own_reservation(
     return None
 
 
-def next_available_at(db: Session, lab_id: int, now: datetime | None = None) -> datetime | None:
-    """Earliest moment at/after `now` when a fresh SESSION_LENGTH-long
-    session could start on this board without overlapping any open
+def next_available_at(
+    db: Session, lab_id: int, access_type: ReservationAccessType, now: datetime | None = None
+) -> datetime | None:
+    """Earliest moment at/after `now` when a fresh session of this access
+    type could start on this board without overlapping any open
     reservation. None means the board is free right now.
+
+    A Lab session needs more contiguous free time than a Demo one, so the
+    answer genuinely depends on which type is being asked about - not just
+    a display detail.
 
     Open reservations for a single lab never overlap each other (enforced
     at booking time - see overlapping_reservation's callers), so a single
@@ -129,8 +149,9 @@ def next_available_at(db: Session, lab_id: int, now: datetime | None = None) -> 
     """
     if now is None:
         now = datetime.utcnow()
+    session_length = session_length_for(access_type)
     candidate = now
     for start, end in open_windows(db, lab_id):
-        if candidate < end and start < candidate + SESSION_LENGTH:
+        if candidate < end and start < candidate + session_length:
             candidate = end
     return None if candidate <= now else candidate

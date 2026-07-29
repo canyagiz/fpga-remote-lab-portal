@@ -7,10 +7,11 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user, require_admin
-from app.models import Lab, Reservation, ReservationStatus, User, UserRole
-from app.schemas import LabAccessOut, LabCreate, LabOut, LabPublishRequest
+from app.models import Lab, Reservation, ReservationAccessType, ReservationStatus, User, UserRole
+from app.schemas import LabAccessOut, LabCreate, LabOut, LabPublishRequest, SessionProgressOut
 from app.services.availability import next_available_at
 from app.services import deployments
+from app.services import objectives as objectives_service
 from app.services import quota as quota_service
 from app.services.weblab import WeblabSessionError, start_weblab_session
 
@@ -18,7 +19,11 @@ router = APIRouter(prefix="/labs", tags=["labs"])
 
 
 def _to_out(db: Session, lab: Lab, queue_count: int) -> LabOut:
-    available_at = next_available_at(db, lab.id)
+    # This is a generic, mode-agnostic display (the Boards card isn't
+    # asking about Demo or Lab specifically yet) - Lab's longer duration is
+    # used deliberately as the conservative case, since a time reported
+    # free for a Lab session is then also free for a shorter Demo one.
+    available_at = next_available_at(db, lab.id, ReservationAccessType.lab)
     # None for a lab with no deployment, which is every lab until an
     # admin binds one - see services/deployments.py.
     resolved = deployments.resolve(db, lab)
@@ -172,7 +177,7 @@ def access_lab(
         # of theirs has one for this lab. See services/quota.py for why
         # the two clocks (hardware_started_at vs usage_start_time) are not
         # interchangeable.
-        quota = quota_service.resolve(db, user, lab)
+        quota = quota_service.resolve(db, user, lab, reservation.access_type)
         remaining = quota_service.remaining_seconds(reservation, quota)
         back_url = f"{str(request.base_url).rstrip('/')}/boards"
 
@@ -237,3 +242,28 @@ def access_lab(
     proxied_url = f"{str(request.base_url).rstrip('/')}{proxied_path}"
 
     return LabAccessOut(backend_url=proxied_url)
+
+
+@router.get("/session/progress", response_model=SessionProgressOut)
+def my_session_progress(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """How far the caller is through the criteria of their live session.
+
+    Polled by the progress panel injected into the lab page (see
+    frontend/public/lab-progress.js). That page is served from the
+    hardware container but under this origin, so the caller's session
+    cookie identifies them here exactly as it would from the SPA - no
+    token has to be handed across the boundary.
+
+    404 rather than an empty payload when nothing is running: the panel
+    treats it as "no live session, draw nothing", which is also the right
+    answer for a lab page left open after the session ended.
+    """
+    reservation = db.scalar(
+        select(Reservation).where(
+            Reservation.user_id == user.id,
+            Reservation.status == ReservationStatus.active,
+        )
+    )
+    if reservation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active session")
+    return SessionProgressOut(**objectives_service.progress_for(db, reservation))

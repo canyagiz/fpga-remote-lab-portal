@@ -201,15 +201,18 @@ def test_overview_excludes_sessions_outside_the_window(client):
 # ---- Quotas -----------------------------------------------------------
 
 
-def resolve_quota(username, lab_id):
+def resolve_quota(username, lab_id, access_type=None):
     from app.database import SessionLocal
-    from app.models import Lab, User
+    from app.models import Lab, ReservationAccessType, User
     from app.services import quota
+
+    if access_type is None:
+        access_type = ReservationAccessType.demo
 
     db = SessionLocal()
     try:
         user = db.query(User).filter(User.username == username).first()
-        return quota.resolve(db, user, db.get(Lab, lab_id))
+        return quota.resolve(db, user, db.get(Lab, lab_id), access_type)
     finally:
         db.close()
 
@@ -220,7 +223,7 @@ def test_quota_defaults_to_the_global_session_length(client):
     as_admin(client)
     make_user("alice", "alice@example.com")
     resolved = resolve_quota("alice", first_lab_id())
-    assert resolved.time_allowed_seconds == settings.session_duration_seconds
+    assert resolved.time_allowed_seconds == settings.demo_session_duration_seconds
     assert resolved.source_group_id is None
 
 

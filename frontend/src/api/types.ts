@@ -573,6 +573,11 @@ export interface UsageRow {
   origin_ip: string | null;
   duration_seconds: number | null;
   bitstream_count: number;
+  // 0 of 0 means this board has no criteria configured for that mode, so
+  // the log shows a dash rather than a score.
+  objectives_total: number;
+  objectives_done: number;
+  objectives_complete: boolean;
 }
 
 export interface UsagePage {
@@ -590,6 +595,54 @@ export interface UsageDetail extends UsageRow {
   weblab_session_started: boolean;
   groups: string[];
   bitstreams: Bitstream[];
+  objectives: ObjectiveProgress[];
+  events: ReservationEvent[];
+}
+
+// --- lab completion criteria ---
+
+export type ObjectiveMetric =
+  | "inference_completed"
+  | "inference_custom_drawing"
+  | "drawing_created"
+  | "bitstream_programmed_ok"
+  | "experiment_programmed"
+  | "images_visited";
+
+export interface LabObjective {
+  id: number;
+  lab_id: number;
+  access_type: AccessType;
+  key: string;
+  label: string;
+  metric: ObjectiveMetric;
+  target: number;
+  order_index: number;
+  is_required: boolean;
+  enabled: boolean;
+}
+
+export interface ObjectiveMetricInfo {
+  metric: ObjectiveMetric;
+  label: string;
+  description: string;
+  applies_to: string;
+}
+
+export interface ObjectiveProgress {
+  key: string;
+  label: string;
+  metric: ObjectiveMetric;
+  target: number;
+  current: number;
+  is_required: boolean;
+  done: boolean;
+}
+
+export interface ReservationEvent {
+  kind: string;
+  payload: Record<string, unknown>;
+  created_at: string;
 }
 
 // --- dashboard ---

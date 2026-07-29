@@ -419,9 +419,10 @@ def test_overlapping_slots_are_rejected_even_with_different_start_times(client):
 
     base = datetime.utcnow() + timedelta(hours=2)
     first_start = base.replace(minute=0, second=0, microsecond=0)
-    # session_duration_seconds defaults to 240s (4 min) - two minutes later
-    # still falls inside the first booking's occupied window.
-    second_start = first_start + timedelta(minutes=2)
+    # Reservations default to access_type=demo, whose session length
+    # defaults to 120s (2 min) - one minute later still falls inside the
+    # first booking's occupied window.
+    second_start = first_start + timedelta(minutes=1)
 
     login(client, "user1")
     first = client.post(
@@ -457,6 +458,47 @@ def test_overlapping_slots_are_rejected_even_with_different_start_times(client):
         },
     )
     assert third.status_code == 201
+
+
+def test_lab_reservations_occupy_a_longer_window_than_demo(client):
+    """Demo and Lab reservations default to different session lengths
+    (see config.py / services/availability.py::session_length_for) - a
+    Lab booking must therefore reject a slot that a same-offset Demo
+    booking would happily allow, proving the two aren't sharing one flat
+    window behind the scenes."""
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    register(client, "user2", "user2@example.com")
+
+    base = datetime.utcnow() + timedelta(hours=3)
+    first_start = base.replace(minute=0, second=0, microsecond=0)
+    # Inside Lab's 300s (5 min) window but past Demo's 120s (2 min) one -
+    # the two access types must disagree about this slot.
+    later_start = first_start + timedelta(minutes=3)
+
+    login(client, "user1")
+    first = client.post(
+        "/api/reservations",
+        json={
+            "lab_id": lab_id,
+            "reservation_date": first_start.date().isoformat(),
+            "reservation_time": first_start.time().isoformat(),
+            "access_type": "lab",
+        },
+    )
+    assert first.status_code == 201
+
+    login(client, "user2")
+    second = client.post(
+        "/api/reservations",
+        json={
+            "lab_id": lab_id,
+            "reservation_date": later_start.date().isoformat(),
+            "reservation_time": later_start.time().isoformat(),
+            "access_type": "demo",
+        },
+    )
+    assert second.status_code == 409
 
 
 def test_access_is_immediate_when_board_is_free_despite_a_future_reservation(client):

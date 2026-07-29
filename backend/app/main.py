@@ -18,6 +18,7 @@ from app.routers import (
     admin,
     admin_bitstreams,
     admin_groups,
+    admin_objectives,
     admin_stats,
     auth,
     hardware_proxy,
@@ -175,6 +176,7 @@ app.include_router(admin.router, prefix="/api")
 app.include_router(admin_stats.router, prefix="/api")
 app.include_router(admin_groups.router, prefix="/api")
 app.include_router(admin_bitstreams.router, prefix="/api")
+app.include_router(admin_objectives.router, prefix="/api")
 app.include_router(instructor.router, prefix="/api")
 app.include_router(invitations.router, prefix="/api")
 app.include_router(profile.router, prefix="/api")

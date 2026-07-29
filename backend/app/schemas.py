@@ -6,7 +6,13 @@ import email_validator
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.config import settings
-from app.models import LabStatus, ReservationAccessType, ReservationStatus, UserRole
+from app.models import (
+    LabStatus,
+    ObjectiveMetric,
+    ReservationAccessType,
+    ReservationStatus,
+    UserRole,
+)
 
 
 class MessageOut(BaseModel):
@@ -1108,6 +1114,13 @@ class AdminUsageRow(BaseModel):
     # Null while a session is still running, or when it never started.
     duration_seconds: int | None
     bitstream_count: int
+    # How much of the work this board asks for in this mode was actually
+    # done. Zero out of zero means the board has no criteria configured -
+    # which is every board until an admin adds some, and reads as "not
+    # applicable" rather than as a failure.
+    objectives_total: int = 0
+    objectives_done: int = 0
+    objectives_complete: bool = False
 
 
 class AdminUsagePage(BaseModel):
@@ -1132,6 +1145,10 @@ class AdminUsageDetail(AdminUsageRow):
     weblab_session_started: bool
     groups: list[str]
     bitstreams: list["BitstreamOut"]
+    objectives: list["ObjectiveProgressOut"] = []
+    # The ordered record of what was done with the board during this
+    # session - the "commands sent" view, one row per meaningful action.
+    events: list["ReservationEventOut"] = []
 
 
 # ---- Admin dashboard --------------------------------------------------
@@ -1279,6 +1296,89 @@ class SetRoleRequest(BaseModel):
         if value not in (UserRole.user, UserRole.instructor):
             raise ValueError("Only 'user' and 'instructor' can be assigned here")
         return value
+
+
+# ---- Completion criteria (what makes a session "done") ----------------
+
+
+class LabObjectiveCreate(BaseModel):
+    lab_id: int
+    access_type: ReservationAccessType = ReservationAccessType.demo
+    key: str = Field(min_length=1, max_length=50)
+    label: str = Field(min_length=1, max_length=200)
+    metric: ObjectiveMetric
+    # Upper bound is a sanity rail, not a policy: a criterion asking for
+    # 500 inferences in a four-minute session would only ever be a typo.
+    target: int = Field(default=1, ge=1, le=100)
+    order_index: int = Field(default=0, ge=0, le=999)
+    is_required: bool = True
+    enabled: bool = True
+
+
+class LabObjectiveUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=200)
+    metric: ObjectiveMetric | None = None
+    target: int | None = Field(default=None, ge=1, le=100)
+    order_index: int | None = Field(default=None, ge=0, le=999)
+    is_required: bool | None = None
+    enabled: bool | None = None
+
+
+class LabObjectiveOut(BaseModel):
+    id: int
+    lab_id: int
+    access_type: ReservationAccessType
+    key: str
+    label: str
+    metric: ObjectiveMetric
+    target: int
+    order_index: int
+    is_required: bool
+    enabled: bool
+
+
+class ObjectiveMetricOut(BaseModel):
+    """One of the things the portal knows how to observe.
+
+    Sent to the admin UI so the metric field is a menu of what is actually
+    measurable rather than free text - a criterion counting something the
+    proxy cannot derive would silently never advance.
+    """
+
+    metric: ObjectiveMetric
+    label: str
+    description: str
+    # Which boards this metric can ever fire on, for the admin's benefit:
+    # asking a Cyclone board for MNIST inferences is a criterion no
+    # student could ever meet.
+    applies_to: str
+
+
+class ObjectiveProgressOut(BaseModel):
+    key: str
+    label: str
+    metric: ObjectiveMetric
+    target: int
+    current: int
+    is_required: bool
+    done: bool
+
+
+class SessionProgressOut(BaseModel):
+    reservation_id: int
+    lab_id: int
+    access_type: ReservationAccessType
+    objectives: list[ObjectiveProgressOut]
+    required_total: int
+    required_done: int
+    all_required_done: bool
+    completed_at: datetime | None
+
+
+class ReservationEventOut(BaseModel):
+    kind: str
+    payload: dict
+    created_at: datetime
 
 
 # Both of these reference a model defined further down the file, so their

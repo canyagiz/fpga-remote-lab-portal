@@ -90,7 +90,7 @@ def test_next_available_at_reflects_the_active_session_end(client):
     resv = client.post("/api/reservations/access-now", json={"lab_id": lab_id}).json()
     assert resv["session_ends_at"] is None
     usage_start = datetime.fromisoformat(resv["usage_start_time"])
-    expected_end = usage_start + timedelta(seconds=settings.session_duration_seconds)
+    expected_end = usage_start + timedelta(seconds=settings.demo_session_duration_seconds)
 
     labs = client.get("/api/labs").json()
     created = next(lab for lab in labs if lab["id"] == lab_id)
@@ -122,7 +122,7 @@ def test_next_available_at_skips_past_back_to_back_scheduled_reservations(client
     # the reservation's occupied-window end the same way availability.py
     # does: usage_start_time + session length.
     usage_start = datetime.fromisoformat(resv["usage_start_time"]).replace(tzinfo=None)
-    session_end = usage_start + timedelta(seconds=settings.session_duration_seconds)
+    session_end = usage_start + timedelta(seconds=settings.demo_session_duration_seconds)
 
     register(client, "user2", "user2@example.com")
 

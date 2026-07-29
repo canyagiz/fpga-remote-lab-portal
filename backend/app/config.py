@@ -25,7 +25,14 @@ class Settings(BaseSettings):
     mail_from_email: str = "noreply@h-brs.de"
     mail_from_name: str = "FPGA Remote Lab"
 
-    session_duration_seconds: int = 240
+    # How long a session occupies the board for, both as the actual
+    # hardware session length and as the calendar slot width used for
+    # overlap/availability checks (see services/availability.py::
+    # session_length_for). Demo is a short, button-driven walkthrough over
+    # pre-built bitstreams; Lab hands over full programming control and
+    # reasonably takes longer.
+    demo_session_duration_seconds: int = 120
+    lab_session_duration_seconds: int = 300
     min_reservation_advance_minutes: int = 5
     # Once a scheduled reservation's time arrives, the user has this long to
     # actually click Access before it's given up - see

@@ -6,9 +6,8 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.models import Lab, Reservation, ReservationStatus, User
-from app.services.availability import ACCESS_GRACE_PERIOD
+from app.services.availability import ACCESS_GRACE_PERIOD, session_length_for
 from app.services import deployments
 from app.services import quota as quota_service
 from app.services.weblab import close_weblab_session, is_weblab_session_finished
@@ -50,7 +49,9 @@ def renumber_queue(db: Session, lab_id: int) -> None:
         if user is None or lab is None:
             priorities[reservation.user_id] = quota_service.DEFAULT_PRIORITY
         else:
-            priorities[reservation.user_id] = quota_service.resolve(db, user, lab).priority
+            priorities[reservation.user_id] = quota_service.resolve(
+                db, user, lab, reservation.access_type
+            ).priority
 
     # Stable sort over a list already ordered by created_at, so equal
     # priorities keep their arrival order rather than being reshuffled.
@@ -82,7 +83,7 @@ def sweep_expired_reservations(db: Session) -> int:
                 continue
             # An active session that has outlived its allotted lab time.
             elapsed = (now - reservation.usage_start_time).total_seconds()
-            if elapsed <= settings.session_duration_seconds:
+            if elapsed <= session_length_for(reservation.access_type).total_seconds():
                 continue
             # The clock ran out on our side - tell CT300 too, the same
             # way Finish/Cancel do, instead of leaving the hardware
@@ -132,7 +133,7 @@ def sweep_logged_out_sessions(db: Session) -> int:
     """Close out reservations whose hardware session already ended on the
     CT300 side - most notably an explicit "Log out" clicked *inside* the
     lab UI, which the hardware container knows about immediately but we
-    otherwise wouldn't until session_duration_seconds naturally elapses
+    otherwise wouldn't until the allotted session length naturally elapses
     (see routers/hardware_proxy.py for how that click reaches the
     container at all, and services/weblab.py::is_weblab_session_finished
     for the actual detection).

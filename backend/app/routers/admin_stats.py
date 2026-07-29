@@ -18,6 +18,7 @@ from app.models import (
     Group,
     Lab,
     Reservation,
+    ReservationEvent,
     ReservationAccessType,
     ReservationStatus,
     UploadedBitstream,
@@ -30,14 +31,28 @@ from app.schemas import (
     AdminUsagePage,
     AdminUsageRow,
     BitstreamOut,
+    ObjectiveProgressOut,
+    ReservationEventOut,
 )
 from app.services import bitstreams as bitstream_service
+from app.services import objectives as objectives_service
 from app.services import usage as usage_service
 
 router = APIRouter(prefix="/admin", tags=["admin-stats"], dependencies=[Depends(require_admin)])
 
 
-def _to_row(reservation: Reservation, username: str, email: str, lab_name: str, bitstream_count: int) -> AdminUsageRow:
+def _to_row(
+    reservation: Reservation,
+    username: str,
+    email: str,
+    lab_name: str,
+    bitstream_count: int,
+    objectives: dict | None = None,
+) -> AdminUsageRow:
+    # Zeroes, not nulls, for a board with no criteria configured: the log
+    # renders "0 of 0" as a dash, which is the honest answer - nothing was
+    # ever asked of this session, so it neither passed nor failed.
+    summary = objectives or {"required_total": 0, "required_done": 0, "all_required_done": False}
     return AdminUsageRow(
         reservation_id=reservation.id,
         user_id=reservation.user_id,
@@ -53,6 +68,9 @@ def _to_row(reservation: Reservation, username: str, email: str, lab_name: str, 
         origin_ip=reservation.origin_ip,
         duration_seconds=usage_service.duration_seconds(reservation),
         bitstream_count=bitstream_count,
+        objectives_total=summary["required_total"],
+        objectives_done=summary["required_done"],
+        objectives_complete=summary["all_required_done"],
     )
 
 
@@ -86,12 +104,22 @@ def build_usage_page(
         offset=offset,
     )
     counts = usage_service.bitstream_counts(db, [reservation.id for reservation, *_ in rows])
+    # One query for every criterion in play on this page rather than one
+    # per row - see services/objectives.py::summaries_for.
+    summaries = objectives_service.summaries_for(db, [reservation for reservation, *_ in rows])
     return AdminUsagePage(
         total=total,
         limit=limit,
         offset=offset,
         rows=[
-            _to_row(reservation, username, email, lab_name, counts.get(reservation.id, 0))
+            _to_row(
+                reservation,
+                username,
+                email,
+                lab_name,
+                counts.get(reservation.id, 0),
+                summaries.get(reservation.id),
+            )
             for reservation, username, email, lab_name in rows
         ],
     )
@@ -129,9 +157,35 @@ def build_usage_detail(
         .order_by(Group.name)
     ).all()
 
-    base = _to_row(reservation, username, email, lab_name, len(uploads))
+    progress = objectives_service.progress_for(db, reservation)
+    events = db.scalars(
+        select(ReservationEvent)
+        .where(ReservationEvent.reservation_id == reservation_id)
+        .order_by(ReservationEvent.created_at, ReservationEvent.id)
+    ).all()
+
+    base = _to_row(
+        reservation,
+        username,
+        email,
+        lab_name,
+        len(uploads),
+        {
+            "required_total": progress["required_total"],
+            "required_done": progress["required_done"],
+            "all_required_done": progress["all_required_done"],
+        },
+    )
     return AdminUsageDetail(
         **base.model_dump(),
+        objectives=[ObjectiveProgressOut(**item) for item in progress["objectives"]],
+        # The raw timeline behind those counters: what the student did, in
+        # order. This is the part an instructor actually reads when a
+        # session went wrong.
+        events=[
+            ReservationEventOut(kind=e.kind, payload=e.payload or {}, created_at=e.created_at)
+            for e in events
+        ],
         user_agent=reservation.user_agent,
         reservation_date=reservation.reservation_date,
         reservation_time=reservation.reservation_time,

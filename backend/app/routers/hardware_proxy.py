@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import datetime
 
@@ -11,6 +12,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Lab, Reservation, ReservationStatus, User
 from app.services import bitstreams as bitstream_service
+from app.services import objectives as objectives_service
 
 router = APIRouter(tags=["hardware-proxy"])
 logger = logging.getLogger("fpga_remote_lab")
@@ -139,6 +141,10 @@ async def proxy_upload_and_archive_bitstream(lab_id: int, request: Request, db: 
                 content=content,
                 programmed_ok=programmed_ok,
             )
+        # Lab mode's completion criterion is exactly this: a file the board
+        # confirmed it programmed. The signal is already here, so it costs
+        # nothing to record - see services/objectives.py.
+        objectives_service.record_bitstream_programmed(db, reservation, bool(programmed_ok))
 
     response_headers = {
         k: v for k, v in upstream_response.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS
@@ -205,6 +211,89 @@ async def proxy_logout_and_close_reservation(lab_id: int, request: Request, db: 
                 reservation.usage_end_time = datetime.utcnow()
                 db.commit()
                 logger.info("Closed reservation %d immediately after in-lab logout", reservation.id)
+
+    response_headers = {
+        k: v for k, v in upstream_response.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS
+    }
+    return Response(
+        content=upstream_response.content, status_code=upstream_response.status_code, headers=response_headers
+    )
+
+
+@router.api_route("/hw/{lab_id}/{action}", methods=["POST"])
+async def proxy_tracked_action(
+    lab_id: int, action: str, request: Request, db: Session = Depends(get_db)
+):
+    """Watch one meaningful hardware action go past, then forward it.
+
+    The third and last path nginx carves out of the otherwise-direct
+    /hw/{lab_id}/* route (see deploy/nginx-fpga-remote-lab.conf.j2). Which
+    requests arrive here is decided by nginx's own whitelist, so this
+    handler is never on the path of the endless /video_feed stream or the
+    per-second /status poll; the TRACKED_ACTIONS check below is a second
+    lock on the same door, in case a future config sends something else.
+
+    Everything about the forward is unchanged from the caller's point of
+    view - same method, same body, same headers, same reply - because the
+    lab page that made the request belongs to the hardware container, not
+    to us. We only get to look.
+
+    Declared after the /logout and /upload_bitstream routes on purpose:
+    those are more specific paths, and FastAPI resolves in declaration
+    order, so they keep their own handlers.
+    """
+    lab = db.get(Lab, lab_id)
+    if lab is None or lab.backend_url is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+
+    body = await request.body()
+    request_data: dict = {}
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        try:
+            parsed = json.loads(body or b"{}")
+            if isinstance(parsed, dict):
+                request_data = parsed
+        except ValueError:
+            pass
+
+    target_url = f"{lab.backend_url}/{action}"
+    upstream_headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS}
+    upstream_headers.update(
+        {
+            "X-Forwarded-Prefix": f"/hw/{lab_id}",
+            "X-Forwarded-Host": request.headers.get("host", ""),
+            "X-Forwarded-Proto": request.url.scheme,
+        }
+    )
+
+    async with httpx.AsyncClient(follow_redirects=False, timeout=90.0) as client:
+        # Generous, because one of these actions is not a quick call:
+        # send_current_image pushes 784 pixels to the Pi over UART one
+        # acknowledged byte at a time before it answers.
+        upstream_response = await client.request(
+            "POST", target_url, headers=upstream_headers, params=request.query_params, content=body
+        )
+
+    if action in objectives_service.TRACKED_ACTIONS and upstream_response.status_code == 200:
+        # Same rule the other two carve-outs rely on: one active session
+        # per board, so the board's active reservation is whoever is
+        # driving it right now.
+        reservation = db.scalar(
+            select(Reservation).where(
+                Reservation.lab_id == lab_id,
+                Reservation.status == ReservationStatus.active,
+            )
+        )
+        if reservation is not None:
+            response_data: dict = {}
+            try:
+                parsed = upstream_response.json()
+                if isinstance(parsed, dict):
+                    response_data = parsed
+            except ValueError:
+                pass
+            objectives_service.record_action(db, reservation, action, request_data, response_data)
 
     response_headers = {
         k: v for k, v in upstream_response.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS
