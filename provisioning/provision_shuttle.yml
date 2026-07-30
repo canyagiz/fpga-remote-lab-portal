@@ -150,9 +150,29 @@
       changed_when: false
       failed_when: false
 
+    - name: Stop the existing lab container before rebuilding it
+      ansible.builtin.command: "pct stop {{ lab_ctid }}"
+      when: lab_status.rc == 0
+      failed_when: false
+      changed_when: true
+
+    - name: Destroy the existing lab container - provision always starts from a bare LXC
+      # Re-running this playbook used to reuse whatever container was
+      # already there, so a stale install inside it (a bad Quartus edition,
+      # a half-applied config) survived a re-run untouched - confirmed in
+      # practice on shuttle13, where re-uploading a corrected Quartus
+      # installer changed nothing because configure-lab.sh's own "already
+      # installed?" guard saw the old (wrong) binary and skipped
+      # reinstalling. Provisioning is meant to mean "flatten and rebuild",
+      # never "patch whatever's already here" - so nothing from a previous
+      # run is allowed to survive into this one.
+      ansible.builtin.command: "pct destroy {{ lab_ctid }} --purge"
+      when: lab_status.rc == 0
+
     - name: Create the lab (docker) container
       # privileged + nesting: Docker runs inside the LXC, and the board
-      # USB/JTAG/video devices have to be passed through to it.
+      # USB/JTAG/video devices have to be passed through to it. Always
+      # runs now - the container never survives to this point (see above).
       ansible.builtin.command: >-
         pct create {{ lab_ctid }} {{ lxc_template_storage }}:vztmpl/{{ lxc_template }}
         --hostname {{ lab_hostname }}
@@ -161,13 +181,24 @@
         --net0 name=eth0,bridge={{ lxc_bridge }},{{ lab_net0 }}
         {{ nameserver_arg }}
         --features nesting=1 --unprivileged 0 --onboot 1 --start 0
-      when: "'does not exist' in lab_status.stderr or lab_status.rc != 0"
 
     - name: Pass the mapped hardware devices into the lab container
       # This is the genuinely hardware-specific step: the lab LXC must see
       # the host's USB/video nodes before docker-compose can bind-mount
       # them into the board containers. `optional` so an absent device does
       # not block the container from starting.
+      #
+      # video0/video1 were missing here for a while (confirmed live on
+      # shuttle13): the magewell entry above only passes through the
+      # Magewell's raw USB bus node, not the /dev/videoN character
+      # devices the HOST kernel's uvcvideo driver creates on top of it -
+      # those are a separate device (major 81, hence the cgroup allow
+      # rule already being here) that needs its own mount entry. Without
+      # it, docker's bind-mount source (${VIDEO0_DEVICE:-/dev/video0} in
+      # the hardware repo's compose file) silently auto-creates an empty
+      # directory instead of failing loudly, so the board still boots
+      # and JTAG still works - only OpenCV's video capture breaks
+      # (repeated "can't open camera by index" + SIGSEGV in the logs).
       ansible.builtin.blockinfile:
         path: "/etc/pve/lxc/{{ lab_ctid }}.conf"
         marker: "# {mark} fpga-lab device passthrough"
@@ -177,6 +208,8 @@
           lxc.mount.entry: {{ device_map.usb_blaster | default('/dev/usb-blaster') }} {{ (device_map.usb_blaster | default('/dev/usb-blaster')) | regex_replace('^/', '') }} none bind,optional,create=file
           lxc.mount.entry: {{ device_map.magewell | default('/dev/magewell') }} {{ (device_map.magewell | default('/dev/magewell')) | regex_replace('^/', '') }} none bind,optional,create=file
           lxc.mount.entry: /dev/bus/usb dev/bus/usb none bind,optional,create=dir
+          lxc.mount.entry: {{ device_map.video0 | default('/dev/video0') }} {{ (device_map.video0 | default('/dev/video0')) | regex_replace('^/', '') }} none bind,optional,create=file
+          lxc.mount.entry: {{ device_map.video1 | default('/dev/video1') }} {{ (device_map.video1 | default('/dev/video1')) | regex_replace('^/', '') }} none bind,optional,create=file
 
     - name: Start the lab container
       ansible.builtin.command: "pct start {{ lab_ctid }}"
@@ -249,9 +282,22 @@
       changed_when: false
       failed_when: false
 
+    - name: Stop the existing agent container before rebuilding it
+      ansible.builtin.command: "pct stop {{ agent_ctid }}"
+      when: agent_status.rc == 0
+      failed_when: false
+      changed_when: true
+
+    - name: Destroy the existing agent container - provision always starts from a bare LXC
+      # Same reasoning as the lab container above: a provision run must not
+      # be able to silently inherit anything from a previous one.
+      ansible.builtin.command: "pct destroy {{ agent_ctid }} --purge"
+      when: agent_status.rc == 0
+
     - name: Create the agent container
       # unprivileged is enough: the agent only reads /sys to enumerate the
-      # USB tree - it needs no device passthrough and no privilege.
+      # USB tree - it needs no device passthrough and no privilege. Always
+      # runs now - the container never survives to this point (see above).
       ansible.builtin.command: >-
         pct create {{ agent_ctid }} {{ lxc_template_storage }}:vztmpl/{{ lxc_template }}
         --hostname {{ agent_hostname }}
@@ -260,7 +306,6 @@
         --net0 name=eth0,bridge={{ lxc_bridge }},{{ agent_net0 }}
         {{ nameserver_arg }}
         --unprivileged 1 --onboot 1 --start 1
-      when: "'does not exist' in agent_status.stderr or agent_status.rc != 0"
 
     - name: Ensure the agent container is running
       ansible.builtin.command: "pct start {{ agent_ctid }}"

@@ -72,7 +72,26 @@ fi
 # so QUARTUS_BIN_DIR is never assumed, only ever discovered after the
 # fact and written into .env, which lab.env.j2 seeds with a placeholder
 # for exactly this step to replace.
-QUARTUS_PGM="$(find {{ intelfpga_dir }} -iname quartus_pgm | head -1)"
+#
+# Every layout seen so far also ships TWO files named quartus_pgm: a
+# bin/quartus_pgm bash wrapper that sets QUARTUS_ROOTDIR/LD_LIBRARY_PATH
+# before exec'ing the real thing, and a linux64/quartus_pgm raw ELF that
+# needs those already set - it can't resolve its own libcomp_qexe.so/
+# libpgm_*.so/etc without the wrapper (confirmed live: `ldd` on the raw
+# ELF shows dozens of "not found" Quartus-internal libs, while the
+# wrapper runs clean). `find | head -1` doesn't guarantee wrapper-before-
+# raw - directory enumeration order isn't alphabetical - so it silently
+# picked the raw ELF on one shuttle and broke every JTAG program attempt
+# with "Error (127)" (bash's own exit code for "exec found no such
+# file" - which is what a missing shared library also looks like from
+# the caller's side, not just a literally-missing binary). Look
+# specifically for the bin/ wrapper first; only fall back to the
+# unqualified search if some future layout doesn't use a bin/ wrapper at
+# all.
+QUARTUS_PGM="$(find {{ intelfpga_dir }} -path '*/bin/quartus_pgm' | head -1)"
+if [ -z "$QUARTUS_PGM" ]; then
+  QUARTUS_PGM="$(find {{ intelfpga_dir }} -iname quartus_pgm | head -1)"
+fi
 if [ -z "$QUARTUS_PGM" ]; then
   echo "Quartus install did not produce a quartus_pgm binary anywhere under {{ intelfpga_dir }} - see the log above." >&2
   exit 1
