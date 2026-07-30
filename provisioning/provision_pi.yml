@@ -32,6 +32,43 @@
     # may need remapping once the board's real schematic is checked.
     supported_boards: ["civ", "cv", "arty"]
 
+    # Where the demo gallery images actually live. These used to be
+    # written off as "static lab content not tracked anywhere", but they
+    # ARE committed to the hardware repo - so a Pi can fetch its own
+    # gallery the same way it fetches everything else, instead of an
+    # operator hand-copying files off another Pi and (silently) getting
+    # the order wrong. Defaults mirror group_vars/all.yml, which is
+    # playbook-adjacent and so normally supplies these already; the
+    # default() keeps this playbook runnable with a bare inline inventory.
+    pi_hardware_repo_url: "{{ hardware_repo_url | default('https://github.com/canyagiz/fpga-remote-lab-hardware.git') }}"
+    pi_hardware_repo_ref: "{{ hardware_repo_ref | default('main') }}"
+    pi_hardware_dir: "/home/pi/fpga-remote-lab-hardware"
+    pi_gallery_dir: "/home/pi/Desktop/pics"
+    pi_images_subdir: "FPGA_Vision_Remote_Lab_experiment/Experiment_files/images"
+
+    # feh lists the gallery directory in ALPHABETICAL order and the
+    # portal's lab.js walks its own input_image_array by index, so slot N
+    # on the Pi must be slot N in that array or "next image" desyncs and
+    # the FPGA processes a different picture than the one the student
+    # sees. Testbild_FH is first in lab.js but would sort after
+    # a_/b_/c_stripes, hence the 0_ prefix (same trick already used on
+    # the Cyclone IV Pi). zz_custom.jpg is deliberately last - it is the
+    # per-session upload slot, matching lab.js's trailing
+    # custom_placeholder.jpg entry.
+    pi_gallery_images:
+      - { src: "Testbild_FH.jpg", dest: "0_Testbild_FH.jpg" }
+      - { src: "a_stripes0.jpg", dest: "a_stripes0.jpg" }
+      - { src: "b_stripes1.jpg", dest: "b_stripes1.jpg" }
+      - { src: "c_stripes2.jpg", dest: "c_stripes2.jpg" }
+      - { src: "street_0.jpg", dest: "street_0.jpg" }
+      - { src: "street_1.jpg", dest: "street_1.jpg" }
+      - { src: "street_2.jpg", dest: "street_2.jpg" }
+      - { src: "street_3.jpg", dest: "street_3.jpg" }
+      - { src: "street_4.jpg", dest: "street_4.jpg" }
+      - { src: "street_5.jpg", dest: "street_5.jpg" }
+      - { src: "street_6.jpg", dest: "street_6.jpg" }
+      - { src: "street_7.jpg", dest: "street_7.jpg" }
+
   pre_tasks:
     - name: A board must be given, and it must have a real companion script
       ansible.builtin.assert:
@@ -113,6 +150,76 @@
         version: "{{ pi_companions_repo_ref }}"
         dest: "{{ pi_clone_dir }}"
         force: true
+
+    # ================================================================
+    #  Demo gallery (civ + cv - arty has no feh slideshow, it drives
+    #  MNIST presets over GPIO instead)
+    #
+    #  Must run BEFORE the board block enables its slideshow unit: feh
+    #  builds its file list once at startup and never rescans, so a
+    #  gallery populated afterwards would not be picked up until the
+    #  next restart of that unit.
+    #
+    #  Found in the field on shuttle13's Cyclone V (2026-07-30): with
+    #  only the seeded zz_custom.jpg in the gallery, every img_home /
+    #  img_next simply re-showed the "No custom image yet" placeholder,
+    #  so the FPGA processed that placeholder no matter which street
+    #  scene the student picked in the browser - the captured output
+    #  looked "wrong" with nothing in the web app itself at fault.
+    # ================================================================
+    - name: "civ/cv: populate the HDMI gallery from the hardware repo"
+      when: pi_board in ["civ", "cv"]
+      block:
+        - name: Gallery directory exists
+          ansible.builtin.file:
+            path: "{{ pi_gallery_dir }}"
+            state: directory
+            owner: pi
+            group: pi
+
+        - name: Shallow-clone the hardware repo on the Pi (it carries the gallery images)
+          # depth 1: only the current commit. The full history is ~24MB of
+          # .git for files that never need diffing here, and this lands on
+          # an SD card.
+          ansible.builtin.git:
+            repo: "{{ pi_hardware_repo_url }}"
+            version: "{{ pi_hardware_repo_ref }}"
+            dest: "{{ pi_hardware_dir }}"
+            depth: 1
+            force: true
+
+        - name: Install the demo images in the order lab.js expects
+          ansible.builtin.copy:
+            src: "{{ pi_hardware_dir }}/{{ pi_images_subdir }}/{{ item.src }}"
+            dest: "{{ pi_gallery_dir }}/{{ item.dest }}"
+            remote_src: true
+            owner: pi
+            group: pi
+            mode: "0644"
+          loop: "{{ pi_gallery_images }}"
+
+        - name: Warn about any extra file in the gallery (it would shift every slot)
+          # Anything here that is neither one of the 12 demo images nor the
+          # custom slot silently pushes lab.js's index mapping off by one
+          # from that point on. Reported rather than deleted - this is
+          # someone's Desktop directory, not ours to clean out.
+          ansible.builtin.find:
+            paths: "{{ pi_gallery_dir }}"
+            file_type: file
+          register: gallery_contents
+
+        - name: Report unexpected gallery files
+          ansible.builtin.debug:
+            msg: >-
+              Unexpected file(s) in {{ pi_gallery_dir }}:
+              {{ unexpected | join(', ') }} - feh lists the directory
+              alphabetically, so these occupy slots lab.js does not know
+              about and "next image" will desync from what the FPGA is
+              actually shown. Remove them unless they are intentional.
+          vars:
+            expected: "{{ (pi_gallery_images | map(attribute='dest') | list) + ['zz_custom.jpg'] }}"
+            unexpected: "{{ gallery_contents.files | map(attribute='path') | map('basename') | reject('in', expected) | list }}"
+          when: unexpected | length > 0
 
     # ================================================================
     #  Cyclone IV
@@ -197,17 +304,6 @@
               The HDMI connected-override only takes effect after a reboot -
               reboot this Pi once before relying on Experiments 2/3's video.
           when: civ_config_txt.changed
-
-        - name: Gallery demo images are NOT in this repo (known gap)
-          ansible.builtin.debug:
-            msg: >-
-              civ's actual demo slideshow images (0_Testbild_FH.png,
-              a_stripes0.bmp, street_0..7.bmp) are static lab content not
-              tracked in pi-companions - this playbook does not source
-              them. Copy them from another working Cyclone IV Pi's
-              /home/pi/Desktop/pics/, or from CT300's
-              FPGA_Vision_Remote_Lab_experiment/Experiment_files/images/,
-              before this board is usable end-to-end.
 
     # ================================================================
     #  Cyclone V - a direct copy of the civ block above. CT300's
@@ -299,16 +395,6 @@
               protocol to every Intel board); test switch00/switch01
               against this board's real switches/LEDs and update the pin
               numbers in cyclone-v/io_interface.py if they don't respond.
-
-        - name: Gallery demo images are NOT in this repo (known gap)
-          ansible.builtin.debug:
-            msg: >-
-              cv's actual demo slideshow images are static lab content not
-              tracked in pi-companions - this playbook does not source
-              them. Copy them from another working Cyclone V Pi's
-              /home/pi/Desktop/pics/, or from CT300's
-              FPGA_Vision_Remote_Lab_experiment/Experiment_files/images/,
-              before this board is usable end-to-end.
 
     # ================================================================
     #  Arty Z7
