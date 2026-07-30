@@ -1016,3 +1016,41 @@ class Announcement(Base):
     # move disk location or storage backend without touching a single
     # stored row. None means no cover image.
     image_filename: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+class EmailSettings(Base):
+    """Singleton row (id is always 1) holding the live, admin-editable SMTP
+    configuration and the master email-verification switch. This lives in
+    the database - never in a file that could end up in the public repo -
+    on purpose: publishing this project as open-education software means
+    handing someone else the code with zero real credentials baked into
+    it, while still letting an admin turn working mail on for their own
+    deployment through the UI, live, with no config file edit or process
+    restart. `config.Settings.smtp_*` (from .env) remain the bootstrap
+    defaults used until an admin first saves a row here - see
+    services/email_settings.py::get_effective_email_config.
+    """
+
+    __tablename__ = "email_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    # Master switch. Off means the whole email-verification step
+    # (2FA-by-email on register/login) is skipped entirely - not just
+    # "don't send mail" but "don't require it" - so a self-hosted demo
+    # deployment with no mail server at all still works end to end. See
+    # routers/auth.py.
+    email_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    smtp_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    smtp_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    smtp_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Plaintext, same trust boundary as config.Settings.smtp_password in
+    # .env (both assume DB/host compromise is already game over) - never
+    # returned by the admin API, see schemas.EmailSettingsOut.
+    smtp_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mail_from_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mail_from_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

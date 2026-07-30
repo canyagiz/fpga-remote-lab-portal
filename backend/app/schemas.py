@@ -1,5 +1,6 @@
 import re
 from datetime import date, datetime, time
+from typing import Literal
 from urllib.parse import urlparse
 
 import email_validator
@@ -1480,6 +1481,49 @@ class AnnouncementMediaOut(BaseModel):
 
     filename: str
     url: str
+
+
+class EmailSettingsOut(BaseModel):
+    """The effective SMTP configuration (an admin-saved DB row overlaid on
+    the .env bootstrap defaults) shown in the admin panel. smtp_password is
+    deliberately never echoed back - see EmailSettingsUpdate.smtp_password
+    for how a save leaves it untouched without needing to resend it."""
+
+    email_enabled: bool
+    smtp_host: str
+    smtp_port: int
+    smtp_mode: Literal["ssl", "starttls", "plain"]
+    smtp_username: str
+    has_password: bool
+    mail_from_email: str
+    mail_from_name: str
+    # False until an admin saves anything here - lets the UI say "these
+    # are your .env defaults" rather than implying they were chosen here.
+    is_customized: bool
+
+
+class EmailSettingsUpdate(BaseModel):
+    """A PUT only changes the fields it actually sends (see
+    routers/admin_settings.py's use of `exclude_unset`) - flipping just
+    email_enabled doesn't require resending host/port/credentials the
+    admin never touched. For any field here: omitting it leaves the
+    stored value alone, sending it as `null` resets it back to following
+    the .env default again, and sending a real (possibly empty) string is
+    an explicit override.
+    """
+
+    email_enabled: bool | None = None
+    smtp_host: str | None = Field(default=None, max_length=255)
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
+    smtp_mode: Literal["ssl", "starttls", "plain"] | None = None
+    smtp_username: str | None = Field(default=None, max_length=255)
+    # A plaintext secret can't be shown back for editing like the other
+    # fields - the admin UI only ever sends this when the password input
+    # was actually typed into, so day-to-day saves (toggling
+    # email_enabled, changing the host) never touch it at all.
+    smtp_password: str | None = Field(default=None, max_length=255)
+    mail_from_email: str | None = Field(default=None, max_length=255)
+    mail_from_name: str | None = Field(default=None, max_length=150)
 
 
 # Both of these reference a model defined further down the file, so their

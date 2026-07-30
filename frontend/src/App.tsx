@@ -9,6 +9,7 @@ import AnnouncementDetailPage from "./pages/AnnouncementDetailPage";
 import AdminObjectivesPage from "./pages/AdminObjectivesPage";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import AdminGroupsPage from "./pages/AdminGroupsPage";
+import AdminSettingsPage from "./pages/AdminSettingsPage";
 import AdminUsagePage from "./pages/AdminUsagePage";
 import AdminUsersPage from "./pages/AdminUsersPage";
 import CalendarPage from "./pages/CalendarPage";
@@ -137,6 +138,14 @@ export default function App() {
           element={
             <ProtectedRoute adminOnly>
               <AdminBitstreamsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/settings"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminSettingsPage />
             </ProtectedRoute>
           }
         />

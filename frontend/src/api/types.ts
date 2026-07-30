@@ -798,3 +798,33 @@ export interface AnnouncementMedia {
   filename: string;
   url: string;
 }
+
+export type SmtpMode = "ssl" | "starttls" | "plain";
+
+/** Effective SMTP config (DB override merged with the .env bootstrap
+ *  default) shown in Admin -> Settings. smtp_password is never sent back -
+ *  has_password is the only thing the UI can know about it. */
+export interface EmailSettings {
+  email_enabled: boolean;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_mode: SmtpMode;
+  smtp_username: string;
+  has_password: boolean;
+  mail_from_email: string;
+  mail_from_name: string;
+  is_customized: boolean;
+}
+
+/** A PUT only changes the fields present here - see EmailSettingsUpdate in
+ *  backend/app/schemas.py for the omitted/null/"" distinction. */
+export interface EmailSettingsUpdate {
+  email_enabled?: boolean;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_mode?: SmtpMode;
+  smtp_username?: string;
+  smtp_password?: string;
+  mail_from_email?: string;
+  mail_from_name?: string;
+}

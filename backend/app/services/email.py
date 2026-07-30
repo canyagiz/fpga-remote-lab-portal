@@ -3,23 +3,67 @@ import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
+from sqlalchemy.orm import Session
+
 from app.config import settings
+from app.services.email_settings import EffectiveEmailConfig, get_effective_email_config
 
 logger = logging.getLogger("fpga_remote_lab.email")
 
 
-def send_two_factor_code(to_email: str, username: str, code: str) -> bool:
-    """Send the 2FA code by email. Falls back to logging when SMTP isn't
-    configured yet, so auth flows are testable before real credentials exist.
+def _deliver(cfg: EffectiveEmailConfig, to_email: str, subject: str, text_body: str, html_body: str) -> bool:
+    """Low-level SMTP send shared by the real 2FA email and the admin
+    panel's "send test email" button - both actually exercise the same
+    connect/auth/send path, so a working test really does mean a working
+    2FA email and vice versa. Falls back to logging when no host is
+    configured, so auth flows are testable before real credentials exist
+    (see send_test_email for why the test-email button does NOT use this
+    fallback).
     """
-    if not settings.smtp_host:
-        logger.info("2FA code for %s <%s>: %s (SMTP not configured, logging only)", username, to_email, code)
+    if not cfg.smtp_host:
+        logger.info("Email to %s not sent: SMTP not configured, logging only. Subject: %s", to_email, subject)
         return True
 
     message = MIMEMultipart("alternative")
-    message["Subject"] = "Your verification code - FPGA Remote Lab"
-    message["From"] = f"{settings.mail_from_name} <{settings.mail_from_email}>"
+    message["Subject"] = subject
+    message["From"] = f"{cfg.mail_from_name} <{cfg.mail_from_email}>"
     message["To"] = to_email
+    message.attach(MIMEText(text_body, "plain"))
+    message.attach(MIMEText(html_body, "html"))
+
+    try:
+        if cfg.smtp_mode == "ssl":
+            server = smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port)
+        else:
+            server = smtplib.SMTP(cfg.smtp_host, cfg.smtp_port)
+            if cfg.smtp_mode == "starttls":
+                server.starttls()
+
+        with server:
+            # A mock server like Mailpit needs no credentials - only
+            # authenticate when we actually have a username configured.
+            if cfg.smtp_username:
+                server.login(cfg.smtp_username, cfg.smtp_password)
+            server.sendmail(cfg.mail_from_email, [to_email], message.as_string())
+        return True
+    except (smtplib.SMTPException, OSError):
+        # OSError also covers connection-level failures (refused/timed
+        # out/unresolvable host) that never even reach an SMTPException -
+        # exactly the kind of mistake a "test email" button exists to
+        # catch (see send_test_email), so this stays broad.
+        logger.exception("Failed to send email to %s", to_email)
+        return False
+
+
+def send_two_factor_code(db: Session, to_email: str, username: str, code: str) -> bool:
+    """Send the 2FA code by email. Effective SMTP config comes from the
+    admin-editable DB settings, overlaid on the .env bootstrap defaults -
+    see services/email_settings.py. Callers are responsible for checking
+    services.email_settings.is_email_verification_enabled first; this
+    function only knows how to send, not whether it should be sending at
+    all.
+    """
+    cfg = get_effective_email_config(db)
 
     # Derived from the actual TTL setting so this text can't drift out of
     # sync with the real expiry again (it previously said "1 minute" no
@@ -91,24 +135,55 @@ def send_two_factor_code(to_email: str, username: str, code: str) -> bool:
       </body>
     </html>
     """
-    message.attach(MIMEText(text_body, "plain"))
-    message.attach(MIMEText(html_body, "html"))
 
-    try:
-        if settings.smtp_mode == "ssl":
-            server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port)
-        else:
-            server = smtplib.SMTP(settings.smtp_host, settings.smtp_port)
-            if settings.smtp_mode == "starttls":
-                server.starttls()
+    return _deliver(cfg, to_email, "Your verification code - FPGA Remote Lab", text_body, html_body)
 
-        with server:
-            # A mock server like Mailpit needs no credentials - only
-            # authenticate when we actually have a username configured.
-            if settings.smtp_username:
-                server.login(settings.smtp_username, settings.smtp_password)
-            server.sendmail(settings.mail_from_email, [to_email], message.as_string())
-        return True
-    except smtplib.SMTPException:
-        logger.exception("Failed to send 2FA email to %s", to_email)
-        return False
+
+def send_test_email(db: Session, to_email: str) -> bool:
+    """Fired by the admin panel's "Send test email" button (see
+    routers/admin_settings.py) - proves the currently-saved SMTP settings
+    actually work without waiting for a real registration to exercise
+    them. Callers must check cfg.smtp_host themselves and reject the
+    request before calling this if it's blank - unlike send_two_factor_code,
+    a "test" that silently no-ops into a log line and still reports success
+    would defeat the entire point of the button.
+    """
+    cfg = get_effective_email_config(db)
+    text_body = (
+        "This is a test email from the FPGA Remote Lab admin panel.\n\n"
+        "If you received this, your SMTP settings are working correctly."
+    )
+    html_body = """
+    <!doctype html>
+    <html>
+      <body style="margin:0; padding:0; background-color:#f1f5f9; font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+               style="background-color:#f1f5f9; padding:32px 12px;">
+          <tr>
+            <td align="center">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                     style="max-width:480px; background-color:#ffffff; border:1px solid #e2e8f0;
+                            border-radius:12px; overflow:hidden;">
+                <tr>
+                  <td style="background-color:#4f46e5; padding:20px 32px;">
+                    <span style="color:#ffffff; font-size:18px; font-weight:700;">FPGA Remote Lab</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:32px;">
+                    <p style="margin:0 0 8px; font-size:15px; color:#0f172a;">
+                      This is a test email from the FPGA Remote Lab admin panel.
+                    </p>
+                    <p style="margin:0; font-size:14px; color:#64748b;">
+                      If you received this, your SMTP settings are working correctly.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </body>
+    </html>
+    """
+    return _deliver(cfg, to_email, "Test email - FPGA Remote Lab", text_body, html_body)

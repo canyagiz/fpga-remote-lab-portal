@@ -16,6 +16,7 @@ const TABS = [
   { to: "/admin/bitstreams", label: "Bitstreams" },
   { to: "/admin/users", label: "Members" },
   { to: "/admin/fleet", label: "Fleet" },
+  { to: "/admin/settings", label: "Settings" },
 ];
 
 export default function AdminNav() {

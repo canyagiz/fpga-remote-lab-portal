@@ -31,6 +31,8 @@ import {
   AdminUserSummary,
   ApiError,
   BitstreamPage,
+  EmailSettings,
+  EmailSettingsUpdate,
   Group,
   GroupDetail,
   GroupMember,
@@ -215,6 +217,13 @@ export const getAdmins = () => get<AdminEntry[]>("/api/admin/admins");
 export const grantAdmin = (email: string) => post<MessageResponse>("/api/admin/admins", { email });
 export const revokeAdmin = (email: string) =>
   del<MessageResponse>(`/api/admin/admins/${encodeURIComponent(email)}`);
+
+// --- admin: email verification / SMTP settings ---
+
+export const getEmailSettings = () => get<EmailSettings>("/api/admin/settings/email");
+export const updateEmailSettings = (data: EmailSettingsUpdate) =>
+  put<EmailSettings>("/api/admin/settings/email", data);
+export const sendTestEmail = () => post<MessageResponse>("/api/admin/settings/email/test");
 
 // --- fleet inventory (admin) ---
 

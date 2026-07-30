@@ -28,6 +28,7 @@ from app.services.admin import sync_user_role
 from app.services import invitations as invitation_service
 from app.services.captcha import CAPTCHA_TOLERANCE_PX, generate_puzzle
 from app.services.email import send_two_factor_code
+from app.services.email_settings import is_email_verification_enabled
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -192,10 +193,17 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         # already committed on its own, and this was only a read.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username or email already exists")
 
+    # Resolved once, up front: whether email verification is even
+    # required site-wide right now (admin panel -> Settings -> Email,
+    # see services/email_settings.py). Off means this account is trusted
+    # immediately, the same as an account that has already completed 2FA.
+    email_enabled = is_email_verification_enabled(db)
+
     user = User(
         username=payload.username,
         email=payload.email,
         password_hash=hash_password(payload.password),
+        two_factor_enabled=email_enabled,
     )
     db.add(user)
     # Promote immediately if this address is on the admin allowlist (root
@@ -236,11 +244,22 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         if invitation is not None:
             invitation_service.redeem(db, invitation, user)
 
+    if not email_enabled:
+        # Verification is switched off site-wide: sign the new account
+        # straight in, exactly like login() does below for an account
+        # whose two_factor_enabled is already False.
+        user.active_session_token = secrets.token_hex(32)
+        request.session["user_id"] = user.id
+        request.session["session_token"] = user.active_session_token
+        db.add(LoginEvent(user_id=user.id))
+        db.commit()
+        return LoginResult(success=True, require_2fa=False, message="Registration successful")
+
     code = generate_two_factor_code()
     expires_at = datetime.utcnow() + timedelta(seconds=settings.two_factor_code_ttl_seconds)
     db.add(TwoFactorCode(user_id=user.id, code=code, expires_at=expires_at))
     db.commit()
-    send_two_factor_code(user.email, user.username, code)
+    send_two_factor_code(db, user.email, user.username, code)
 
     request.session["pending_2fa_user_id"] = user.id
     return LoginResult(
@@ -288,6 +307,16 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
 
+    # Both conditions matter: the account's own flag (set once, off after
+    # its first successful verification - see verify_two_factor below) AND
+    # the site-wide switch (services/email_settings.py, admin panel ->
+    # Settings -> Email). An admin turning verification off must let
+    # every not-yet-verified account log in too, not just new ones - so
+    # this account's own flag is grandfathered off right here rather than
+    # asked for again the moment the switch is later turned back on.
+    if user.two_factor_enabled and not is_email_verification_enabled(db):
+        user.two_factor_enabled = False
+
     if user.two_factor_enabled:
         # The pending user id lives server-side in the session, never in the
         # response body - the client can't verify 2FA for an arbitrary user.
@@ -312,7 +341,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         db.add(TwoFactorCode(user_id=user.id, code=code, expires_at=expires_at))
         db.commit()
 
-        send_two_factor_code(user.email, user.username, code)
+        send_two_factor_code(db, user.email, user.username, code)
 
         return LoginResult(
             success=True,
@@ -397,7 +426,7 @@ def resend_two_factor(request: Request, db: Session = Depends(get_db)):
     db.add(TwoFactorCode(user_id=user.id, code=code, expires_at=expires_at))
     db.commit()
 
-    sent = send_two_factor_code(user.email, user.username, code)
+    sent = send_two_factor_code(db, user.email, user.username, code)
     if not sent:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to send code")
 
