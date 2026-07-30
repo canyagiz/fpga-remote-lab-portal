@@ -198,6 +198,12 @@ export default function AdminSettingsPage() {
                     <Label htmlFor="smtp-username">Username</Label>
                     <Input
                       id="smtp-username"
+                      // Without this, Chrome's own saved-password heuristics
+                      // pattern-match "text field next to a password field"
+                      // and silently autofill an unrelated saved login here
+                      // (confirmed live: it filled in the admin's own site
+                      // credentials) - off tells it this isn't a login form.
+                      autoComplete="off"
                       value={smtpUsername}
                       onChange={(e) => setSmtpUsername(e.target.value)}
                       placeholder="Leave blank if the server needs no auth"
@@ -208,6 +214,11 @@ export default function AdminSettingsPage() {
                     <Input
                       id="smtp-password"
                       type="password"
+                      // "new-password" (not "off") is the value browsers
+                      // actually respect for password fields specifically -
+                      // it's the standard way to say "this is not the field
+                      // to offer a saved login for".
+                      autoComplete="new-password"
                       value={smtpPassword}
                       onChange={(e) => setSmtpPassword(e.target.value)}
                       placeholder={settings.has_password ? "•••••••• (leave blank to keep)" : "Not set"}
