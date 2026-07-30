@@ -10,6 +10,11 @@ export interface User {
   // Lives on the profile row, not the user row, and is null for
   // accounts created before it became required at registration.
   full_name: string | null;
+  // Set only for an account created via api.loginAsGuest() - drives the
+  // Lab-mode restriction on DashboardPage.tsx. The real boundary is
+  // server-side (routers/reservations.py); this only lets the UI grey
+  // the button out instead of a guest discovering the 403 by clicking it.
+  is_guest: boolean;
 }
 
 export interface CaptchaResponse {

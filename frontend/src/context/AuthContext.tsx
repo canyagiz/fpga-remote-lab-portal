@@ -6,6 +6,7 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (username: string, password: string) => Promise<{ requires2FA: boolean }>;
+  loginAsGuest: () => Promise<void>;
   verify2FA: (code: string) => Promise<void>;
   resend2FA: () => Promise<void>;
   logout: () => Promise<void>;
@@ -33,6 +34,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { requires2FA: result.require_2fa };
   }
 
+  async function loginAsGuest() {
+    // Never requires 2FA (see start_guest_session) - straight to signed in.
+    await api.loginAsGuest();
+    setUser(await api.getMe());
+  }
+
   async function verify2FA(code: string) {
     const verifiedUser = await api.verify2FA(code);
     setUser(verifiedUser);
@@ -48,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, verify2FA, resend2FA, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, loginAsGuest, verify2FA, resend2FA, logout }}>
       {children}
     </AuthContext.Provider>
   );

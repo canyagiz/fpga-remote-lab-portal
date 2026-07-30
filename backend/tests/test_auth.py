@@ -418,3 +418,45 @@ def test_create_lab_requires_admin_role_enforced_server_side(client):
     make_admin("alice")
     response = client.post("/api/labs", json={"name": "Arty Z7", "description": "FPGA board"})
     assert response.status_code == 201
+
+
+def test_guest_session_signs_in_immediately_with_no_form(client):
+    """The whole point of /auth/guest: one POST, no captcha/csrf/email/
+    password, and the caller is signed in with is_guest set on /me."""
+    response = client.post("/api/auth/guest")
+    assert response.status_code == 200
+    assert response.json()["require_2fa"] is False
+
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.json()["is_guest"] is True
+    assert me.json()["role"] == "user"
+
+
+def test_guest_sessions_get_distinct_throwaway_identities(client):
+    """Two separate guest visits must not collide with, or reuse, each
+    other's account - each is its own row, unlike a shared demo/demo
+    login would be."""
+    first = client.post("/api/auth/guest")
+    first_id = client.get("/api/auth/me").json()["id"]
+
+    client.cookies.clear()
+    second = client.post("/api/auth/guest")
+    second_id = client.get("/api/auth/me").json()["id"]
+
+    assert first.status_code == 200 and second.status_code == 200
+    assert first_id != second_id
+
+
+def test_guest_session_rate_limit_reports_how_long_to_wait(client):
+    from app.config import settings
+
+    for _ in range(settings.guest_session_rate_limit_max_attempts):
+        client.cookies.clear()
+        assert client.post("/api/auth/guest").status_code == 200
+
+    client.cookies.clear()
+    response = client.post("/api/auth/guest")
+    assert response.status_code == 429
+    assert re.search(r"\d+:\d{2}", response.json()["detail"])
+    assert int(response.headers["Retry-After"]) > 0

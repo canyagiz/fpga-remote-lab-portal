@@ -81,6 +81,12 @@ class Settings(BaseSettings):
     # a single mistyped password, never gets close to the limit.
     login_rate_limit_window_minutes: int = 15
     login_rate_limit_max_attempts: int = 8
+    # Tighter than registration's: a guest session skips captcha and email
+    # entirely, so it is the cheapest way to mint an account on this
+    # server, and every guest account also carries the right to occupy a
+    # physical board for a demo session (see routers/reservations.py).
+    guest_session_rate_limit_window_minutes: int = 15
+    guest_session_rate_limit_max_attempts: int = 3
     # A real DNS MX-record lookup at registration time (see schemas.py -
     # RegisterRequest), not just email syntax - catches domains that are
     # syntactically valid but can't actually receive mail (confirmed live:

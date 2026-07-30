@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import LoginAttempt, LoginEvent, RegistrationAttempt, TwoFactorCode, User, UserProfile
+from app.models import GuestSessionAttempt, LoginAttempt, LoginEvent, RegistrationAttempt, TwoFactorCode, User, UserProfile
 from app.schemas import (
     CaptchaOut,
     LoginRequest,
@@ -73,6 +73,7 @@ def _user_out(user: User) -> UserOut:
         email=user.email,
         role=user.role,
         full_name=user.profile.full_name if user.profile else None,
+        is_guest=user.is_guest,
     )
 
 
@@ -267,6 +268,92 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         require_2fa=True,
         message=f"A verification code has been sent to {mask_email(user.email)}",
     )
+
+
+def _guest_rate_limit_retry_at(db: Session, ip_address: str) -> datetime | None:
+    """When this IP may next start a guest session, or None if it's clear
+    right now. Same sliding-window shape as the registration/login
+    limiters, but every attempt counts here (not just failures) - a guest
+    session always succeeds, so there is no wrong-password-style signal
+    to wait for; the limit exists purely to cap how many throwaway
+    accounts one IP can mint.
+    """
+    now = datetime.utcnow()
+    window_start = now - timedelta(minutes=settings.guest_session_rate_limit_window_minutes)
+    recent_attempt_times = db.scalars(
+        select(GuestSessionAttempt.attempt_time)
+        .where(GuestSessionAttempt.ip_address == ip_address)
+        .where(GuestSessionAttempt.attempt_time > window_start)
+        .order_by(GuestSessionAttempt.attempt_time)
+    ).all()
+    if len(recent_attempt_times) < settings.guest_session_rate_limit_max_attempts:
+        return None
+    return recent_attempt_times[0] + timedelta(minutes=settings.guest_session_rate_limit_window_minutes)
+
+
+@router.post("/guest", response_model=LoginResult)
+def start_guest_session(request: Request, db: Session = Depends(get_db)):
+    """Sign in as a throwaway guest - no form, no account to create by hand.
+
+    Deliberately skips every hurdle register() has (captcha, CSRF token,
+    email, password): the whole point is one click from the landing page.
+    What stands in for them is the IP rate limit below - a guest session
+    is the cheapest way to mint an account on this server, since it needs
+    none of those - and User.is_guest itself, which
+    routers/reservations.py reads to refuse anything but a demo-mode
+    reservation. No CSRF check either, unlike register(): there is no
+    state here worth forging a request for (it can only ever hand the
+    caller's own browser a fresh, capability-limited guest identity), so
+    the extra round trip to fetch a token first would only cost the
+    "one click" experience this exists for.
+    """
+    ip_address = request.client.host if request.client else "unknown"
+    retry_at = _guest_rate_limit_retry_at(db, ip_address)
+    if retry_at is not None:
+        wait_seconds = max(int((retry_at - datetime.utcnow()).total_seconds()), 1)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Too many guest sessions started from this network. "
+                f"Please try again in {_format_wait_text(wait_seconds)}."
+            ),
+            headers={"Retry-After": str(wait_seconds)},
+        )
+    # Committed immediately, same reasoning as the registration limiter:
+    # this slot is spent whether or not the rest of the function below
+    # succeeds.
+    db.add(GuestSessionAttempt(ip_address=ip_address))
+    db.commit()
+
+    suffix = secrets.token_hex(5)
+    user = User(
+        username=f"guest_{suffix}",
+        # .invalid is the IANA-reserved TLD for addresses guaranteed to
+        # never be deliverable (RFC 2606) - unlike example.com (used by
+        # tests), it can't be confused for a real domain someone might
+        # actually register.
+        email=f"guest_{suffix}@guest.invalid",
+        # Random and never shown to anyone: a guest account is only ever
+        # entered through this endpoint, never /auth/login, so nothing
+        # needs to be able to reproduce this password - it exists purely
+        # because the column is NOT NULL.
+        password_hash=hash_password(secrets.token_urlsafe(32)),
+        two_factor_enabled=False,
+        is_guest=True,
+    )
+    db.add(user)
+    db.commit()
+
+    # Same session-issuing shape as register()'s no-2FA path and login()'s
+    # success path - a guest is a real row in the same users table, so it
+    # rides the existing single-active-session-per-account machinery
+    # (deps.get_current_user) for free.
+    user.active_session_token = secrets.token_hex(32)
+    request.session["user_id"] = user.id
+    request.session["session_token"] = user.active_session_token
+    db.add(LoginEvent(user_id=user.id))
+    db.commit()
+    return LoginResult(success=True, require_2fa=False, message="Guest session started")
 
 
 @router.post("/login", response_model=LoginResult)

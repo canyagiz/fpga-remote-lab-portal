@@ -2,19 +2,35 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Menu, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import * as api from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useAuthDialog } from "../context/AuthDialogContext";
+import { useToast } from "../context/ToastContext";
 
 export default function Navbar() {
-  const { user, logout } = useAuth();
+  const { user, logout, loginAsGuest } = useAuth();
   const { openLogin, openRegister } = useAuthDialog();
+  const { showError } = useToast();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
 
   async function handleLogout() {
     setMobileMenuOpen(false);
     await logout();
     navigate("/");
+  }
+
+  async function handleTryDemo() {
+    setGuestLoading(true);
+    try {
+      await loginAsGuest();
+      navigate("/dashboard");
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Could not start a demo session");
+    } finally {
+      setGuestLoading(false);
+    }
   }
 
   function closeMobileMenu() {
@@ -46,9 +62,19 @@ export default function Navbar() {
       </div>
 
       {!user && (
-        // Logged out: just two buttons, no crowding problem - stays
-        // inline (smaller) at every breakpoint, no hamburger needed.
-        <div className="flex shrink-0 items-center gap-2 sm:gap-5">
+        // Logged out: three buttons, no crowding problem - stays inline
+        // (smaller) at every breakpoint, no hamburger needed. Try Demo is
+        // weakest-commitment first (ghost, no border) so it doesn't
+        // compete visually with Register, the strongest ask.
+        <div className="flex shrink-0 items-center gap-1 sm:gap-3">
+          <Button
+            variant="ghost"
+            onClick={handleTryDemo}
+            disabled={guestLoading}
+            className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground sm:h-12 sm:px-5 sm:text-base"
+          >
+            {guestLoading ? "Starting…" : "Try Demo"}
+          </Button>
           <Button
             variant="outline"
             onClick={openLogin}

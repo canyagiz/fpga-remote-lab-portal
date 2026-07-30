@@ -148,6 +148,11 @@ class UserOut(BaseModel):
     # routers/auth.py::_user_out. Nullable because accounts created
     # before full_name was required at registration have no profile row.
     full_name: str | None = None
+    # Drives the frontend's Lab-mode restriction (see DashboardPage.tsx) -
+    # the real gate is server-side (routers/reservations.py), this is only
+    # what lets the UI grey the button out instead of letting a guest
+    # discover the 403 by clicking it.
+    is_guest: bool = False
 
     model_config = {"from_attributes": True}
 

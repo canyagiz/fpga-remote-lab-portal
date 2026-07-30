@@ -122,6 +122,14 @@ class User(Base):
     # device's cookie on its very next request. Single-active-session-
     # per-account, enforced without a separate sessions table.
     active_session_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Set only by POST /auth/guest (see routers/auth.py::start_guest_session).
+    # Deliberately NOT a UserRole value: role stays "user" for a guest, so
+    # every role-keyed check elsewhere (sync_user_role, the admin/instructor
+    # frontend conditionals) is untouched and a guest can never be mistaken
+    # for an allowlisted admin. This flag is the one place lab-mode access
+    # is actually gated (see routers/reservations.py) - a real registered
+    # account is never true here, even if named "guest_..." by coincidence.
+    is_guest: Mapped[bool] = mapped_column(default=False)
 
     reservations: Mapped[list["Reservation"]] = relationship(back_populates="user")
     # passive_deletes=True: user_profiles.user_id already has ON DELETE
@@ -298,6 +306,23 @@ class LoginAttempt(Base):
     """
 
     __tablename__ = "login_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ip_address: Mapped[str] = mapped_column(String(45))
+    attempt_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class GuestSessionAttempt(Base):
+    """One row per POST /auth/guest, keyed by source IP.
+
+    Same sliding-window shape as RegistrationAttempt, kept as its own table
+    rather than reusing that one: a guest session creates a real (if
+    throwaway) account with no password or captcha to slow it down, so it
+    is the single cheapest way to mint accounts on this server and needs
+    its own, tighter limit rather than sharing a budget with registration.
+    """
+
+    __tablename__ = "guest_session_attempts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     ip_address: Mapped[str] = mapped_column(String(45))

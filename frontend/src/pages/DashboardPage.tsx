@@ -85,6 +85,11 @@ const MODE_BLURB: Record<AccessType, string> = {
 export default function DashboardPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
+  // A guest (see api.loginAsGuest / User.is_guest) gets Demo-mode-only,
+  // access-right-now UI here; the real boundary enforcing this is
+  // server-side (routers/reservations.py::_require_demo_for_guest) - this
+  // just keeps a guest from discovering that 403 by clicking around.
+  const isGuest = user?.is_guest ?? false;
   // Admins default to seeing every deployed board here, published or not -
   // that's what makes this page useful for verifying/debugging a board
   // right after binding it, before flipping it public. The switch lets
@@ -417,10 +422,18 @@ export default function DashboardPage() {
                       variant={selectedMode === "lab" ? "default" : "outline"}
                       className={selectedMode === "lab" ? "bg-blue-600 hover:bg-blue-700" : ""}
                       onClick={() => selectMode(lab.id, "lab")}
+                      disabled={isGuest}
+                      title={isGuest ? "Register for a free account to use Lab mode" : undefined}
                     >
                       Access Lab
                     </Button>
                   </div>
+                  {isGuest && (
+                    <p className="text-xs text-muted-foreground">
+                      Guest sessions are Demo-only and access-now only. Register for a free
+                      account to unlock Lab mode and reserving a slot for later.
+                    </p>
+                  )}
 
                   {selectedMode && (
                     <div className="space-y-2 rounded-md border border-border p-3">
@@ -432,46 +445,56 @@ export default function DashboardPage() {
                       >
                         Access
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="w-full"
-                        onClick={() =>
-                          setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
-                        }
-                      >
-                        Reserve for later
-                      </Button>
-
-                      {schedulingLabId === lab.id && (
-                        <form
-                          className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
-                          onSubmit={(e) => handleSchedule(e, lab.id, selectedMode)}
-                        >
-                          <div className="space-y-1.5">
-                            <Label htmlFor={`date-${lab.id}`}>Date</Label>
-                            <Input
-                              id={`date-${lab.id}`}
-                              type="date"
-                              value={reservationDate}
-                              onChange={(e) => setReservationDate(e.target.value)}
-                              required
-                            />
-                          </div>
-                          <div className="space-y-1.5">
-                            <Label htmlFor={`time-${lab.id}`}>Time</Label>
-                            <Input
-                              id={`time-${lab.id}`}
-                              type="time"
-                              value={reservationTime}
-                              onChange={(e) => setReservationTime(e.target.value)}
-                              required
-                            />
-                          </div>
-                          <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
-                            Confirm {selectedMode} reservation
+                      {/* Not offered to a guest: their account is a
+                          throwaway tied to this one browser session, with
+                          nothing to log back in with later - a future
+                          slot they booked and never returned to would sit
+                          on the calendar unusable by anyone, including a
+                          real registered student. */}
+                      {!isGuest && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="w-full"
+                            onClick={() =>
+                              setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
+                            }
+                          >
+                            Reserve for later
                           </Button>
-                        </form>
+
+                          {schedulingLabId === lab.id && (
+                            <form
+                              className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
+                              onSubmit={(e) => handleSchedule(e, lab.id, selectedMode)}
+                            >
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`date-${lab.id}`}>Date</Label>
+                                <Input
+                                  id={`date-${lab.id}`}
+                                  type="date"
+                                  value={reservationDate}
+                                  onChange={(e) => setReservationDate(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`time-${lab.id}`}>Time</Label>
+                                <Input
+                                  id={`time-${lab.id}`}
+                                  type="time"
+                                  value={reservationTime}
+                                  onChange={(e) => setReservationTime(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
+                                Confirm {selectedMode} reservation
+                              </Button>
+                            </form>
+                          )}
+                        </>
                       )}
                     </div>
                   )}

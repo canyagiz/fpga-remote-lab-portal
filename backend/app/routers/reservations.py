@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import Lab, Reservation, ReservationStatus, User
+from app.models import Lab, Reservation, ReservationAccessType, ReservationStatus, User
 from app.schemas import CalendarEntryOut, JoinQueueRequest, ReservationCreate, ReservationOut
 from app.services.availability import (
     ACCESS_GRACE_PERIOD as _ACCESS_GRACE_PERIOD,
@@ -101,6 +101,21 @@ def _has_open_reservation(db: Session, user_id: int, lab_id: int) -> bool:
     return existing is not None
 
 
+def _require_demo_for_guest(user: User, access_type: ReservationAccessType) -> None:
+    """A guest (see models.User.is_guest / routers/auth.py::start_guest_session)
+    gets the button-driven demo walkthrough only - never the drag-and-drop
+    Lab mode that programs a real .sof/.bit onto the board. The frontend
+    already hides that option for a guest (see DashboardPage.tsx); this is
+    the actual boundary, since a client-side toggle proves nothing about
+    who is really calling this endpoint.
+    """
+    if user.is_guest and access_type != ReservationAccessType.demo:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Guest sessions can only access the Demo mode. Register for a free account to use Lab mode.",
+        )
+
+
 def _active_reservation_for_user(db: Session, user_id: int) -> Reservation | None:
     """The user's single in-progress session, if any, across ALL boards.
     Enforces one active session per person: they can hold several future
@@ -171,6 +186,8 @@ def calendar(db: Session = Depends(get_db), _: User = Depends(get_current_user))
 def make_reservation(
     payload: ReservationCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
+    _require_demo_for_guest(user, payload.access_type)
+
     scheduled_at = datetime.combine(payload.reservation_date, payload.reservation_time)
     min_advance = timedelta(minutes=settings.min_reservation_advance_minutes)
     if scheduled_at < datetime.utcnow() + min_advance:
@@ -242,6 +259,8 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
       free and the [now, now + session length) window collides with no
       reservation - the caller's own future booking, or anyone else's.
     """
+    _require_demo_for_guest(user, payload.access_type)
+
     now = datetime.utcnow()
     window_end = now + _session_length_for(payload.access_type)
 

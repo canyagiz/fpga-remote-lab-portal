@@ -156,6 +156,11 @@ export const register = (data: {
 export const login = (username: string, password: string) =>
   post<LoginResult>("/api/auth/login", { username, password });
 
+// No credentials, no captcha, no CSRF token - one click from the landing
+// page and the caller is signed in as a throwaway guest (see
+// routers/auth.py::start_guest_session for why that's safe).
+export const loginAsGuest = () => post<LoginResult>("/api/auth/guest");
+
 export const verify2FA = (code: string) => post<User>("/api/auth/verify-2fa", { code });
 export const resend2FA = () => post<MessageResponse>("/api/auth/resend-2fa");
 export const logout = () => post<MessageResponse>("/api/auth/logout");

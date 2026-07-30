@@ -809,3 +809,43 @@ def test_expiry_sweep_closes_the_hardware_session_for_an_overrun_reservation(cli
 
     assert expired_count == 1
     mock_close.assert_called_once()
+
+
+def test_guest_can_access_demo_but_access_now_refuses_lab(client):
+    lab_id = _create_lab(client)
+
+    client.cookies.clear()
+    assert client.post("/api/auth/guest").status_code == 200
+
+    demo = client.post("/api/reservations/access-now", json={"lab_id": lab_id})
+    assert demo.status_code == 201
+    assert demo.json()["access_type"] == "demo"
+    client.post(f"/api/reservations/{demo.json()['id']}/complete")
+
+    lab_attempt = client.post(
+        "/api/reservations/access-now", json={"lab_id": lab_id, "access_type": "lab"}
+    )
+    assert lab_attempt.status_code == 403
+
+
+def test_guest_cannot_schedule_a_future_lab_reservation(client):
+    """The client-side restriction (DashboardPage.tsx hides the Lab-mode
+    button for a guest) is only UX - the real boundary is server-side, so
+    a request that reaches this endpoint directly with access_type=lab
+    must still be refused."""
+    lab_id = _create_lab(client)
+
+    client.cookies.clear()
+    assert client.post("/api/auth/guest").status_code == 200
+
+    slot = datetime.utcnow() + timedelta(hours=2)
+    response = client.post(
+        "/api/reservations",
+        json={
+            "lab_id": lab_id,
+            "reservation_date": slot.date().isoformat(),
+            "reservation_time": slot.time().replace(microsecond=0).isoformat(),
+            "access_type": "lab",
+        },
+    )
+    assert response.status_code == 403
