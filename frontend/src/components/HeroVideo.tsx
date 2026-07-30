@@ -25,7 +25,12 @@ export default function HeroVideo() {
       muted
       playsInline
       onMouseEnter={handleMouseEnter}
-      className="mx-auto mb-4 h-64 w-auto max-w-full rounded-2xl shadow-lg sm:h-72"
+      // Width-driven (not height-driven) sizing: the video's own aspect
+      // ratio then determines its height automatically at any viewport
+      // width, so it can never be letterboxed inside a taller/shorter
+      // fixed box the way a fixed h-* class + max-w-full caused on
+      // narrow screens.
+      className="mx-auto mb-4 w-60 max-w-full rounded-2xl shadow-lg sm:w-72"
     >
       <source src="/hero-animation.mp4" type="video/mp4" />
     </video>

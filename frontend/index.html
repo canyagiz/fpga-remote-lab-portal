@@ -2,7 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- interactive-widget=resizes-content: on Android, tells the browser
+         to shrink the actual viewport (so 100vh/fixed-position layout
+         recalculates) when the on-screen keyboard opens, instead of the
+         keyboard just floating over the page unshrunk. Without this, a
+         vertically-centered fixed dialog (like the sign-in/register
+         modal) keeps centering against the full, keyboard-covered
+         screen height, so a focused input can end up hidden behind the
+         keyboard. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <title>FPGA Remote Lab</title>
   </head>

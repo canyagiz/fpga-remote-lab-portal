@@ -92,8 +92,8 @@ function RepoStatusCell({
 }) {
   if (repo.update_status === "pending" || repo.update_status === "running") {
     return (
-      <div className="text-xs">
-        <span className="font-medium">{repo.name}</span>{" "}
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <span className="shrink-0 font-medium">{repo.name}</span>
         <Badge variant="outline">{repo.update_status === "pending" ? "queued" : "updating…"}</Badge>
       </div>
     );
@@ -102,20 +102,23 @@ function RepoStatusCell({
   const behind = repo.commits_behind;
   const failed = repo.update_status === "failed";
   return (
-    <div className="flex items-center gap-1.5 text-xs">
-      <span className="font-medium">{repo.name}</span>
+    // flex-wrap, not nowrap: with whitespace-nowrap now on the badges
+    // themselves (see ui/badge.tsx), a narrow column wraps this as whole
+    // pills dropping to a second line - never mid-word inside one.
+    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      <span className="shrink-0 font-medium">{repo.name}</span>
       {repo.error ? (
         <Badge variant="destructive" title={repo.error}>
           check failed
         </Badge>
       ) : behind === null ? (
-        <Badge variant="outline">not checked yet</Badge>
+        <Badge variant="outline">unchecked</Badge>
       ) : behind === 0 ? (
-        <Badge variant="success">up to date</Badge>
+        <Badge variant="success">current</Badge>
       ) : (
         <>
           <Badge variant="warning">{behind} behind</Badge>
-          <Button size="sm" variant="secondary" className="h-6 px-2" disabled={busy} onClick={onUpdate}>
+          <Button size="sm" variant="secondary" className="h-6 shrink-0 px-2" disabled={busy} onClick={onUpdate}>
             Update
           </Button>
         </>
@@ -135,14 +138,14 @@ function RepoStatusCell({
           onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onShowLog()}
           className="cursor-pointer underline decoration-dotted focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         >
-          last update failed
+          update failed
         </Badge>
       )}
       {!failed && repo.update_status === "succeeded" && repo.update_output && (
         <button
           type="button"
           onClick={onShowLog}
-          className="text-muted-foreground underline decoration-dotted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          className="shrink-0 text-muted-foreground underline decoration-dotted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         >
           log
         </button>
@@ -877,7 +880,7 @@ export default function FleetPage() {
                               </TableCell>
                               <TableCell>{s.device_count}</TableCell>
                               <TableCell className="text-muted-foreground">{s.agent_version ?? "—"}</TableCell>
-                              <TableCell>
+                              <TableCell className="min-w-[180px]">
                                 {s.repos.length === 0 ? (
                                   <span className="text-xs text-muted-foreground">none configured</span>
                                 ) : (

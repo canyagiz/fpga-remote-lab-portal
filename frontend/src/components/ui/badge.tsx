@@ -3,7 +3,11 @@ import { HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors capitalize",
+  // whitespace-nowrap: a badge is a pill, never a paragraph - without
+  // this, a multi-word label (e.g. "up to date") in a narrow flex
+  // container wraps mid-phrase into an ugly two-line stack instead of
+  // just letting the row it's in overflow/scroll.
+  "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors capitalize",
   {
     variants: {
       variant: {

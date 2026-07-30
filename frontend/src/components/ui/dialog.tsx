@@ -39,7 +39,14 @@ const DialogContent = forwardRef<
         // of extending past the screen - this is `fixed`, so unlike a
         // normal in-flow element, the page's own scroll can never reach
         // whatever overflows it.
-        "fixed left-1/2 top-1/2 z-50 grid max-h-[85vh] w-full max-w-sm -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
+        //
+        // top-[8%] instead of dead-center on small screens (sm: restores
+        // centering on desktop): a mobile on-screen keyboard covers
+        // roughly the bottom half of the screen, so a vertically-centered
+        // dialog's lower fields can end up hidden behind it. Anchoring
+        // near the top instead leaves far more headroom before the
+        // keyboard reaches whatever field is focused.
+        "fixed left-1/2 top-[8%] z-50 grid max-h-[85vh] w-full max-w-sm -translate-x-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 sm:top-1/2 sm:-translate-y-1/2",
         className,
       )}
       {...props}
