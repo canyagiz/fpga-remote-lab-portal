@@ -197,6 +197,15 @@ class Lab(Base):
     # Self-hosted prerequisite/orientation reading (frontend/public/guides/) -
     # not a link to an external site. None means this lab has no guide yet.
     guide_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Per-lab override of the global demo/lab session length (see
+    # app/config.py's settings.demo_session_duration_seconds /
+    # lab_session_duration_seconds). NULL means "use the global default" -
+    # see services/availability.py::session_length_for - not "0 seconds",
+    # so a lab admins have never touched keeps tracking a future change to
+    # the global default instead of freezing at whatever it happened to
+    # be when this column was added.
+    demo_session_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lab_session_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     reservations: Mapped[list["Reservation"]] = relationship(back_populates="lab")
 

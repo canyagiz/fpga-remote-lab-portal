@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Lab, Reservation, ReservationStatus, User
-from app.services.availability import ACCESS_GRACE_PERIOD, session_length_for
+from app.services.availability import ACCESS_GRACE_PERIOD
 from app.services import deployments
 from app.services import quota as quota_service
 from app.services.weblab import close_weblab_session, is_weblab_session_finished
@@ -81,9 +81,15 @@ def sweep_expired_reservations(db: Session) -> int:
         if reservation.status == ReservationStatus.active:
             if reservation.usage_start_time is None:
                 continue
-            # An active session that has outlived its allotted lab time.
-            elapsed = (now - reservation.usage_start_time).total_seconds()
-            if elapsed <= session_length_for(reservation.access_type).total_seconds():
+            # An active session that has outlived its allotted lab time -
+            # the *user's* allotment (services/quota.py::session_deadline),
+            # not the board default. Sweeping on the default instead is
+            # what cut a group with a longer grant back to the default
+            # length: the hardware had been handed the full quota, but
+            # this loop reclaimed the board (and closed the session on
+            # CT300) partway through it.
+            deadline = quota_service.session_deadline(db, reservation)
+            if deadline is None or now <= deadline:
                 continue
             # The clock ran out on our side - tell CT300 too, the same
             # way Finish/Cancel do, instead of leaving the hardware

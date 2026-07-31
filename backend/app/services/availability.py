@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Reservation, ReservationAccessType, ReservationStatus
+from app.models import Lab, Reservation, ReservationAccessType, ReservationStatus, User
 
 # Every time value handled here is naive UTC: usage_start_time comes
 # straight from datetime.utcnow(), and reservation_date/reservation_time
@@ -13,16 +13,31 @@ from app.models import Reservation, ReservationAccessType, ReservationStatus
 # boundary (schemas), never in here.
 
 
-def session_length_for(access_type: ReservationAccessType) -> timedelta:
+def session_length_for(lab: Lab, access_type: ReservationAccessType) -> timedelta:
     """How long a session of this access type occupies the board for -
     both the actual hardware session length and the calendar slot width
     used for overlap/availability checks below. Demo is a short,
     button-driven walkthrough over pre-built bitstreams; Lab hands over
-    full programming control and reasonably takes longer."""
-    seconds = (
-        settings.demo_session_duration_seconds
+    full programming control and reasonably takes longer.
+
+    A lab's own demo_session_duration_seconds/lab_session_duration_seconds
+    (admin-editable, Fleet page) override the global default when set;
+    NULL (the common case - most labs never touch this) falls back to
+    settings.*, so a later change to the global default keeps applying to
+    every lab that was never individually overridden."""
+    lab_override = (
+        lab.demo_session_duration_seconds
         if access_type == ReservationAccessType.demo
-        else settings.lab_session_duration_seconds
+        else lab.lab_session_duration_seconds
+    )
+    seconds = (
+        lab_override
+        if lab_override is not None
+        else (
+            settings.demo_session_duration_seconds
+            if access_type == ReservationAccessType.demo
+            else settings.lab_session_duration_seconds
+        )
     )
     return timedelta(seconds=seconds)
 
@@ -47,7 +62,21 @@ def access_deadline(reservation: Reservation) -> datetime | None:
     return scheduled_at + ACCESS_GRACE_PERIOD
 
 
-def reservation_window(reservation: Reservation) -> tuple[datetime, datetime] | None:
+def effective_session_length(db: Session, reservation: Reservation) -> timedelta:
+    """session_length_for, but honouring the quota the holder's group was
+    granted (services/quota.py) - the board is occupied for as long as
+    that person's session actually runs, not for the flat default.
+
+    Imported inside the function on purpose: quota.py falls back to
+    session_length_for above, so importing it at module level would be a
+    cycle. This is the only direction that needs breaking.
+    """
+    from app.services import quota as quota_service
+
+    return quota_service.session_length_for_reservation(db, reservation)
+
+
+def reservation_window(db: Session, reservation: Reservation) -> tuple[datetime, datetime] | None:
     """The [start, end) UTC window a reservation occupies on the board, or
     None for an immediate-queue entry that has no committed time yet (a FIFO
     waiter behind an active session)."""
@@ -57,7 +86,7 @@ def reservation_window(reservation: Reservation) -> tuple[datetime, datetime] | 
         start = datetime.combine(reservation.reservation_date, reservation.reservation_time)
     else:
         return None
-    return start, start + session_length_for(reservation.access_type)
+    return start, start + effective_session_length(db, reservation)
 
 
 def open_windows(db: Session, lab_id: int, exclude_id: int | None = None) -> list[tuple[datetime, datetime]]:
@@ -73,7 +102,7 @@ def open_windows(db: Session, lab_id: int, exclude_id: int | None = None) -> lis
     for r in reservations:
         if exclude_id is not None and r.id == exclude_id:
             continue
-        window = reservation_window(r)
+        window = reservation_window(db, r)
         if window is not None:
             windows.append(window)
     windows.sort(key=lambda w: w[0])
@@ -95,7 +124,7 @@ def overlapping_reservation(
     for other in reservations:
         if exclude_id is not None and other.id == exclude_id:
             continue
-        window = reservation_window(other)
+        window = reservation_window(db, other)
         if window is None:
             continue
         other_start, other_end = window
@@ -122,7 +151,7 @@ def overlapping_own_reservation(
     for other in reservations:
         if exclude_id is not None and other.id == exclude_id:
             continue
-        window = reservation_window(other)
+        window = reservation_window(db, other)
         if window is None:
             continue
         other_start, other_end = window
@@ -132,7 +161,11 @@ def overlapping_own_reservation(
 
 
 def next_available_at(
-    db: Session, lab_id: int, access_type: ReservationAccessType, now: datetime | None = None
+    db: Session,
+    lab: Lab,
+    access_type: ReservationAccessType,
+    now: datetime | None = None,
+    user: User | None = None,
 ) -> datetime | None:
     """Earliest moment at/after `now` when a fresh session of this access
     type could start on this board without overlapping any open
@@ -142,6 +175,11 @@ def next_available_at(
     answer genuinely depends on which type is being asked about - not just
     a display detail.
 
+    `user` is who is asking: with a group quota on this board their
+    session is longer (or shorter) than the default, so the gap they need
+    differs from the one anybody else needs. Omitting them answers for the
+    board default, which is all an anonymous catalogue view can say.
+
     Open reservations for a single lab never overlap each other (enforced
     at booking time - see overlapping_reservation's callers), so a single
     chronological pass is sufficient: push the candidate start past any
@@ -149,9 +187,14 @@ def next_available_at(
     """
     if now is None:
         now = datetime.utcnow()
-    session_length = session_length_for(access_type)
+    if user is not None:
+        from app.services import quota as quota_service  # see effective_session_length
+
+        session_length = quota_service.session_length(db, user, lab, access_type)
+    else:
+        session_length = session_length_for(lab, access_type)
     candidate = now
-    for start, end in open_windows(db, lab_id):
+    for start, end in open_windows(db, lab.id):
         if candidate < end and start < candidate + session_length:
             candidate = end
     return None if candidate <= now else candidate

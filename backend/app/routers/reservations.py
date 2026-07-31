@@ -17,7 +17,6 @@ from app.services.availability import (
     overlapping_own_reservation as _overlapping_own_reservation,
     overlapping_reservation as _overlapping_reservation,
     reservation_window as _reservation_window,
-    session_length_for as _session_length_for,
 )
 from app.services.queue import renumber_queue
 from app.services import deployments
@@ -60,7 +59,7 @@ def _utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc)
 
 
-def _to_out(reservation: Reservation) -> ReservationOut:
+def _to_out(db: Session, reservation: Reservation) -> ReservationOut:
     usage_start = reservation.usage_start_time
     # session_ends_at counts down from hardware_started_at, not
     # usage_start_time - the reservation can be "active" (board claimed,
@@ -68,7 +67,13 @@ def _to_out(reservation: Reservation) -> ReservationOut:
     # opens, and a failed /access attempt in between must not make the
     # frontend show (or count down) time the user was never granted. See
     # models.py::Reservation.hardware_started_at.
+    #
+    # How *long* it counts down for is the quota the holder's group was
+    # granted (services/quota.py), the same number access_lab hands the
+    # hardware - the dashboard card used to count the board default down
+    # instead, so a 10-minute grant showed (and hid the card after) 5.
     hardware_start = reservation.hardware_started_at
+    session_end = quota_service.session_deadline(db, reservation)
     deadline = _access_deadline(reservation)
     return ReservationOut(
         id=reservation.id,
@@ -82,9 +87,7 @@ def _to_out(reservation: Reservation) -> ReservationOut:
         created_at=reservation.created_at,
         usage_start_time=_utc(usage_start) if usage_start is not None else None,
         session_ends_at=(
-            _utc(hardware_start + _session_length_for(reservation.access_type))
-            if hardware_start is not None
-            else None
+            _utc(session_end) if hardware_start is not None and session_end is not None else None
         ),
         access_deadline=_utc(deadline) if deadline is not None else None,
     )
@@ -138,7 +141,7 @@ def list_my_reservations(db: Session = Depends(get_db), user: User = Depends(get
         )
         .order_by(Reservation.created_at)
     ).all()
-    return [_to_out(r) for r in reservations]
+    return [_to_out(db, r) for r in reservations]
 
 
 @router.get("/calendar", response_model=list[CalendarEntryOut])
@@ -188,6 +191,14 @@ def make_reservation(
 ):
     _require_demo_for_guest(user, payload.access_type)
 
+    # Needed below for the per-lab session-length override (see
+    # services/availability.py::session_length_for) - and, as a side
+    # effect, this endpoint now actually 404s on a bogus lab_id instead of
+    # silently creating a reservation against a lab that doesn't exist.
+    lab = db.get(Lab, payload.lab_id)
+    if lab is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+
     scheduled_at = datetime.combine(payload.reservation_date, payload.reservation_time)
     min_advance = timedelta(minutes=settings.min_reservation_advance_minutes)
     if scheduled_at < datetime.utcnow() + min_advance:
@@ -206,7 +217,9 @@ def make_reservation(
     # any other open reservation for this board - a plain (date, time)
     # equality check missed a 10:28-10:32 booking followed by a 10:30-10:34
     # one: different start times, but two real overlapping hardware sessions.
-    scheduled_end = scheduled_at + _session_length_for(payload.access_type)
+    # Sized by the booker's own quota, since that is how long they will
+    # actually hold the board (see services/quota.py::session_length).
+    scheduled_end = scheduled_at + quota_service.session_length(db, user, lab, payload.access_type)
     if _overlapping_reservation(db, payload.lab_id, scheduled_at, scheduled_end) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -241,7 +254,7 @@ def make_reservation(
     renumber_queue(db, payload.lab_id)
     db.commit()
     db.refresh(reservation)
-    return _to_out(reservation)
+    return _to_out(db, reservation)
 
 
 @router.post("/access-now", response_model=ReservationOut, status_code=201)
@@ -261,8 +274,16 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
     """
     _require_demo_for_guest(user, payload.access_type)
 
+    # Hoisted up from further down (where the health check used to be the
+    # first thing to need it) - the per-lab session-length override (see
+    # services/availability.py::session_length_for) needs it immediately
+    # below too.
+    lab = db.get(Lab, payload.lab_id)
+    if lab is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+
     now = datetime.utcnow()
-    window_end = now + _session_length_for(payload.access_type)
+    window_end = now + quota_service.session_length(db, user, lab, payload.access_type)
 
     active_own = db.scalar(
         select(Reservation).where(
@@ -272,7 +293,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
         )
     )
     if active_own is not None:
-        return _to_out(active_own)
+        return _to_out(db, active_own)
 
     # One active session per person, across every board and both modes: if
     # they are already in a lab (necessarily a *different* one - a same-lab
@@ -296,9 +317,6 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
     # one), using the same health check /labs/{id}/access enforces, so
     # the same "This lab is temporarily unavailable: ..." reason a
     # student would otherwise only see after already being marked active.
-    lab = db.get(Lab, payload.lab_id)
-    if lab is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
     resolved = deployments.resolve(db, lab)
     if resolved is not None and not resolved.available:
         raise HTTPException(
@@ -335,7 +353,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
         covering.usage_start_time = now
         db.commit()
         db.refresh(covering)
-        return _to_out(covering)
+        return _to_out(db, covering)
 
     # No session to resume - the caller wants an immediate, unscheduled turn.
     if _has_open_reservation(db, user.id, payload.lab_id):
@@ -363,7 +381,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
     db.add(reservation)
     db.commit()
     db.refresh(reservation)
-    return _to_out(reservation)
+    return _to_out(db, reservation)
 
 
 @router.post("/{reservation_id}/cancel", response_model=ReservationOut)
@@ -383,7 +401,7 @@ def cancel_reservation(
     renumber_queue(db, reservation.lab_id)
     db.commit()
     db.refresh(reservation)
-    return _to_out(reservation)
+    return _to_out(db, reservation)
 
 
 @router.post("/{reservation_id}/complete", response_model=ReservationOut)
@@ -400,11 +418,11 @@ def complete_lab_usage(
     # periodic sweep (see services/queue.py) will mark it expired shortly.
     # A manual Finish shouldn't be able to "close" a session that has
     # already run out, so the frontend can't race the sweep into reporting
-    # completed instead of expired.
-    if (
-        reservation.usage_start_time is not None
-        and datetime.utcnow() - reservation.usage_start_time > _session_length_for(reservation.access_type)
-    ):
+    # completed instead of expired. Same deadline the sweep uses, so the
+    # two agree on when "already over" starts for a user whose group has a
+    # longer (or shorter) quota than the board default.
+    session_end = quota_service.session_deadline(db, reservation)
+    if session_end is not None and datetime.utcnow() > session_end:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This session has already run out of time.",
@@ -417,4 +435,4 @@ def complete_lab_usage(
     renumber_queue(db, reservation.lab_id)
     db.commit()
     db.refresh(reservation)
-    return _to_out(reservation)
+    return _to_out(db, reservation)

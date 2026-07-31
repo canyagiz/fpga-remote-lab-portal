@@ -53,6 +53,10 @@ export interface Lab {
   is_public: boolean;
   next_available_at: string | null;
   guide_url: string | null;
+  // null means this lab has no per-lab override and is still using the
+  // global default (Fleet page's per-lab duration editor sets these).
+  demo_session_duration_seconds: number | null;
+  lab_session_duration_seconds: number | null;
   // null for a lab with no deployment, which is every lab until an
   // admin binds one.
   deployment_status: string | null;

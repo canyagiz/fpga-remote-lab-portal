@@ -206,6 +206,18 @@ export const getMe = () => get<User>("/api/auth/me");
 export const getLabs = () => get<Lab[]>("/api/labs");
 export const publishLab = (labId: number, is_public: boolean) =>
   request<Lab>(`/api/labs/${labId}/publish`, { method: "PATCH", body: JSON.stringify({ is_public }) });
+export const updateLabDurations = (
+  labId: number,
+  demoSeconds: number,
+  labSeconds: number,
+) =>
+  request<Lab>(`/api/labs/${labId}/durations`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      demo_session_duration_seconds: demoSeconds,
+      lab_session_duration_seconds: labSeconds,
+    }),
+  });
 export const accessLab = (id: number) => get<LabAccess>(`/api/labs/${id}/access`);
 
 // --- reservations ---

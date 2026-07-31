@@ -264,6 +264,11 @@ class LabOut(BaseModel):
     # see services/availability.py::next_available_at.
     next_available_at: datetime | None
     guide_url: str | None
+    # None means this lab has no per-lab override and is still using the
+    # global settings.demo_session_duration_seconds/lab_session_duration_seconds
+    # default - see services/availability.py::session_length_for.
+    demo_session_duration_seconds: int | None = None
+    lab_session_duration_seconds: int | None = None
     # None for a lab with no deployment - which is every lab until an
     # admin binds one, so adding these changes nothing about the
     # catalogue as it stands today.
@@ -294,6 +299,17 @@ class LabPublishRequest(BaseModel):
     are answered independently and both have to be true to serve it."""
 
     is_public: bool
+
+
+class LabDurationsUpdate(BaseModel):
+    """Per-lab override of the global demo/lab session length (Fleet page,
+    admin-only). Both are required and always overwrite whatever was there
+    before, rather than a partial patch - there's no "reset to the global
+    default" affordance in the UI yet, so every save fully specifies both
+    numbers the admin currently sees on screen."""
+
+    demo_session_duration_seconds: int = Field(ge=10, le=10800)
+    lab_session_duration_seconds: int = Field(ge=10, le=10800)
 
 
 class LabAccessOut(BaseModel):

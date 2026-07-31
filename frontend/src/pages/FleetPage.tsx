@@ -241,6 +241,11 @@ export default function FleetPage() {
   const [labs, setLabs] = useState<Lab[]>([]);
   const [collisions, setCollisions] = useState<SerialCollision[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  // In-progress (unsaved) minute values for the per-lab session-length
+  // editor below, keyed by lab id - only populated while a row has been
+  // touched since the last save/refresh, so every other row keeps
+  // reading straight from the server's lab.*_session_duration_seconds.
+  const [durationEdits, setDurationEdits] = useState<Record<number, { demo: string; lab: string }>>({});
 
   const [searchParams, setSearchParams] = useSearchParams();
   const sectionParam = searchParams.get("section");
@@ -1247,13 +1252,14 @@ export default function FleetPage() {
                           <TableHead>Serving from</TableHead>
                           <TableHead>Served</TableHead>
                           <TableHead>Published</TableHead>
+                          <TableHead>Session length (min)</TableHead>
                           <TableHead>State</TableHead>
                           <TableHead />
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {labs.length === 0 ? (
-                          <EmptyRow colSpan={6}>No labs in the catalogue.</EmptyRow>
+                          <EmptyRow colSpan={7}>No labs in the catalogue.</EmptyRow>
                         ) : (
                           labs.map((lab) => {
                             const dep = deployments.find((d) => d.lab_id === lab.id);
@@ -1300,6 +1306,103 @@ export default function FleetPage() {
                                   >
                                     {lab.is_public ? "Public" : "Hidden"}
                                   </Button>
+                                </TableCell>
+                                <TableCell>
+                                  {(() => {
+                                    // Falls back to the app-wide default
+                                    // (2 min demo / 5 min lab - see
+                                    // config.py) whenever this lab has no
+                                    // per-lab override yet, so the field
+                                    // always shows the duration actually
+                                    // in effect right now, not a blank.
+                                    const edit = durationEdits[lab.id];
+                                    const demoMin =
+                                      edit?.demo ??
+                                      String(Math.round((lab.demo_session_duration_seconds ?? 120) / 60));
+                                    const labMin =
+                                      edit?.lab ??
+                                      String(Math.round((lab.lab_session_duration_seconds ?? 300) / 60));
+                                    return (
+                                      <div className="flex items-end gap-1.5">
+                                        <div className="flex flex-col gap-0.5">
+                                          <Label className="text-[10px] font-normal text-muted-foreground">
+                                            Demo
+                                          </Label>
+                                          <Input
+                                            type="number"
+                                            min={1}
+                                            max={180}
+                                            className="h-7 w-14 px-1.5 text-xs"
+                                            value={demoMin}
+                                            onChange={(e) =>
+                                              setDurationEdits((prev) => ({
+                                                ...prev,
+                                                [lab.id]: { demo: e.target.value, lab: labMin },
+                                              }))
+                                            }
+                                          />
+                                        </div>
+                                        <div className="flex flex-col gap-0.5">
+                                          <Label className="text-[10px] font-normal text-muted-foreground">
+                                            Lab
+                                          </Label>
+                                          <Input
+                                            type="number"
+                                            min={1}
+                                            max={180}
+                                            className="h-7 w-14 px-1.5 text-xs"
+                                            value={labMin}
+                                            onChange={(e) =>
+                                              setDurationEdits((prev) => ({
+                                                ...prev,
+                                                [lab.id]: { demo: demoMin, lab: e.target.value },
+                                              }))
+                                            }
+                                          />
+                                        </div>
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          className="h-7 px-2 text-xs"
+                                          disabled={busy === `dur-${lab.id}`}
+                                          onClick={async () => {
+                                            const demoSeconds = Math.round(Number(demoMin) * 60);
+                                            const labSeconds = Math.round(Number(labMin) * 60);
+                                            if (
+                                              !Number.isFinite(demoSeconds) ||
+                                              demoSeconds < 10 ||
+                                              !Number.isFinite(labSeconds) ||
+                                              labSeconds < 10
+                                            ) {
+                                              showError("Enter a valid number of minutes for both Demo and Lab.");
+                                              return;
+                                            }
+                                            setBusy(`dur-${lab.id}`);
+                                            try {
+                                              await api.updateLabDurations(lab.id, demoSeconds, labSeconds);
+                                              showSuccess(`${lab.name} session lengths updated`);
+                                              setDurationEdits((prev) => {
+                                                const next = { ...prev };
+                                                delete next[lab.id];
+                                                return next;
+                                              });
+                                              refresh();
+                                            } catch (err) {
+                                              showError(
+                                                err instanceof api.ApiError
+                                                  ? err.message
+                                                  : "Failed to update session lengths",
+                                              );
+                                            } finally {
+                                              setBusy(null);
+                                            }
+                                          }}
+                                        >
+                                          Save
+                                        </Button>
+                                      </div>
+                                    );
+                                  })()}
                                 </TableCell>
                                 <TableCell>
                                   {!dep ? (

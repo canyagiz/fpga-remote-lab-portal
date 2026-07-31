@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user, require_admin
 from app.models import Lab, Reservation, ReservationAccessType, ReservationStatus, User, UserRole
-from app.schemas import LabAccessOut, LabCreate, LabOut, LabPublishRequest, SessionProgressOut
+from app.schemas import (
+    LabAccessOut,
+    LabCreate,
+    LabDurationsUpdate,
+    LabOut,
+    LabPublishRequest,
+    SessionProgressOut,
+)
 from app.services.availability import next_available_at
 from app.services import deployments
 from app.services import objectives as objectives_service
@@ -39,6 +46,8 @@ def _to_out(db: Session, lab: Lab, queue_count: int) -> LabOut:
         is_public=lab.is_public,
         next_available_at=available_at.replace(tzinfo=timezone.utc) if available_at is not None else None,
         guide_url=lab.guide_url,
+        demo_session_duration_seconds=lab.demo_session_duration_seconds,
+        lab_session_duration_seconds=lab.lab_session_duration_seconds,
         deployment_status=resolved.status if resolved else None,
         unavailable_reason=resolved.reason if resolved else None,
     )
@@ -109,6 +118,37 @@ def publish_lab(
     if lab is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab not found")
     lab.is_public = payload.is_public
+    db.commit()
+
+    queue_count = db.scalar(
+        select(func.count(Reservation.id)).where(
+            Reservation.lab_id == lab_id, Reservation.status == ReservationStatus.pending
+        )
+    )
+    return _to_out(db, lab, queue_count or 0)
+
+
+@router.patch("/{lab_id}/durations", response_model=LabOut)
+def update_lab_durations(
+    lab_id: int,
+    payload: LabDurationsUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """Per-lab override of the global demo/lab session length (Fleet
+    page). Flows straight into services/availability.py::session_length_for,
+    which every reservation-window/quota/calendar calculation already goes
+    through - so the calendar's slot width for this lab updates itself the
+    moment this is saved, with nothing else to keep in sync by hand.
+
+    This is the *default* length only: a group with a quota on this board
+    (services/quota.py) keeps its granted length regardless of what is
+    saved here, which is the point of granting it."""
+    lab = db.get(Lab, lab_id)
+    if lab is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab not found")
+    lab.demo_session_duration_seconds = payload.demo_session_duration_seconds
+    lab.lab_session_duration_seconds = payload.lab_session_duration_seconds
     db.commit()
 
     queue_count = db.scalar(

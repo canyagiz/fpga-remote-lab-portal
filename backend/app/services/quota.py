@@ -14,7 +14,7 @@ permission rows.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -69,11 +69,58 @@ def resolve(db: Session, user: User, lab: Lab, access_type: ReservationAccessTyp
             )
 
     return LabQuota(
-        time_allowed_seconds=int(session_length_for(access_type).total_seconds()),
+        time_allowed_seconds=int(session_length_for(lab, access_type).total_seconds()),
         priority=DEFAULT_PRIORITY,
         initialization_in_accounting=False,
         source_group_id=None,
     )
+
+
+def session_length(
+    db: Session, user: User, lab: Lab, access_type: ReservationAccessType
+) -> timedelta:
+    """How long *this* user's session on *this* board actually lasts.
+
+    availability.session_length_for answers the same question for the
+    board alone, and stays the fallback inside resolve() above. This is
+    the one to call anywhere a particular person's session is being sized
+    - their countdown, the slot they occupy on the calendar, when the
+    sweep reclaims the board - because only this path sees the group
+    grant that overrides the flat default. Sizing those from the board
+    default while handing the hardware a quota-length session is what
+    made a 10-minute grant end after the default 5: the board really was
+    reclaimed underneath a session that was still running.
+    """
+    return timedelta(seconds=resolve(db, user, lab, access_type).time_allowed_seconds)
+
+
+def session_length_for_reservation(db: Session, reservation: Reservation) -> timedelta:
+    """session_length() for an existing booking - same rule, resolved from
+    the reservation's own user/lab/mode."""
+    return session_length(db, reservation.user, reservation.lab, reservation.access_type)
+
+
+def session_deadline(db: Session, reservation: Reservation) -> datetime | None:
+    """The instant this session's time is up, or None if it hasn't started.
+
+    Counted from the same anchor remaining_seconds() bills against, so the
+    deadline we show the user, the deadline the sweep enforces and the
+    duration CT300 was handed all describe one session rather than three
+    slightly different ones. When setup time isn't billed but the hardware
+    never opened at all, usage_start_time still has to serve as the anchor
+    - an active reservation is holding the board either way, and without
+    it nothing would ever reclaim one that got stuck before /access
+    succeeded.
+    """
+    quota = resolve(db, reservation.user, reservation.lab, reservation.access_type)
+    anchor = (
+        reservation.usage_start_time
+        if quota.initialization_in_accounting
+        else (reservation.hardware_started_at or reservation.usage_start_time)
+    )
+    if anchor is None:
+        return None
+    return anchor + timedelta(seconds=quota.time_allowed_seconds)
 
 
 def remaining_seconds(reservation: Reservation, quota: LabQuota, *, floor: int = 30) -> int:
