@@ -32,6 +32,7 @@ export default function AdminSettingsPage() {
   const [mailFromName, setMailFromName] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [togglingVerification, setTogglingVerification] = useState(false);
 
   function applySettings(data: EmailSettings) {
     setSettings(data);
@@ -52,6 +53,39 @@ export default function AdminSettingsPage() {
       .catch((err) => showError(err instanceof api.ApiError ? err.message : "Failed to load settings"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleToggleVerification(next: boolean) {
+    // This switch saves itself, unlike every other field on this page. It
+    // sits in its own card with no Save button anywhere near it, so a flip
+    // that only reached local state looked identical to a saved one right
+    // up until the next page load put it back - an admin trying to turn
+    // verification off had no way to tell why it kept coming back on.
+    const previous = emailEnabled;
+    // Optimistic: a toggle has to move the instant it's clicked, not a
+    // round trip later. Put back below if the server refuses.
+    setEmailEnabled(next);
+    setTogglingVerification(true);
+    try {
+      // Only this one field: the PUT is exclude_unset (see
+      // routers/admin_settings.py), so host/port/credentials are left
+      // exactly as stored. Deliberately NOT applySettings() on the reply
+      // either - that would overwrite any half-typed SMTP form below with
+      // the stored values while the admin was still editing it.
+      const updated = await api.updateEmailSettings({ email_enabled: next });
+      setSettings(updated);
+      setEmailEnabled(updated.email_enabled);
+      showSuccess(
+        updated.email_enabled
+          ? "New accounts must now verify their email"
+          : "Email verification is off - new accounts are signed in immediately",
+      );
+    } catch (err) {
+      setEmailEnabled(previous);
+      showError(err instanceof api.ApiError ? err.message : "Failed to change email verification");
+    } finally {
+      setTogglingVerification(false);
+    }
+  }
 
   async function handleSave(event: FormEvent) {
     event.preventDefault();
@@ -138,7 +172,11 @@ export default function AdminSettingsPage() {
             </CardHeader>
             <CardContent>
               <label className="flex items-center gap-3 text-sm">
-                <Switch checked={emailEnabled} onCheckedChange={setEmailEnabled} />
+                <Switch
+                  checked={emailEnabled}
+                  onCheckedChange={handleToggleVerification}
+                  disabled={togglingVerification}
+                />
                 {emailEnabled ? "Enabled" : "Disabled"}
               </label>
             </CardContent>
