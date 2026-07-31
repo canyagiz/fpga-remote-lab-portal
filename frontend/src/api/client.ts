@@ -60,6 +60,25 @@ import {
   User,
 } from "./types";
 
+// Never let an error surface as an empty toast. `response.statusText` is
+// the obvious fallback and it is always "" in the browser on this site:
+// HTTP/2 dropped the reason phrase from the status line entirely, and the
+// edge nginx serves h2. So anything that isn't our own {detail: ...} JSON
+// - an nginx 502/504 HTML page, most of all - used to produce an ApiError
+// with a blank message and a red bubble with nothing written in it. The
+// 504 case is the one that actually bit: registration held the request
+// open while it tried to reach an unreachable SMTP host, nginx gave up at
+// 60s, and the person was told nothing at all.
+function statusFallbackMessage(status: number): string {
+  if (status === 0) return "Couldn't reach the server — is the connection up?";
+  if (status === 502 || status === 503) return "The server is unavailable right now. Please try again in a moment.";
+  if (status === 504) {
+    return "The server took too long to answer. Your request may still have gone through — check before retrying.";
+  }
+  if (status === 413) return "That upload is larger than the server accepts.";
+  return `Unexpected server error (HTTP ${status}).`;
+}
+
 // FastAPI's own validation errors (422) send `detail` as an ARRAY of
 // {loc, msg, type} objects, not a string - passing that straight to
 // ApiError's Error-subclass constructor stringified the array as the
@@ -68,7 +87,9 @@ import {
 // A plain string detail (every other error in this app) passes through
 // unchanged.
 function extractErrorMessage(detail: unknown, fallback: string): string {
-  if (typeof detail === "string") return detail;
+  // A blank string counts as no detail at all - it would put us right back
+  // to the empty toast this whole path exists to prevent.
+  if (typeof detail === "string" && detail.trim()) return detail;
   if (Array.isArray(detail)) {
     const messages = detail.map((e) => {
       const msg = e && typeof e === "object" && "msg" in e ? String(e.msg) : String(e);
@@ -92,7 +113,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   });
 
   if (!response.ok) {
-    let detail: string = response.statusText;
+    let detail: string = response.statusText || statusFallbackMessage(response.status);
     try {
       const body = await response.json();
       detail = extractErrorMessage(body.detail, detail);
@@ -115,7 +136,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 async function postForm<T>(path: string, form: FormData): Promise<T> {
   const response = await fetch(path, { method: "POST", credentials: "same-origin", body: form });
   if (!response.ok) {
-    let detail: string = response.statusText;
+    let detail: string = response.statusText || statusFallbackMessage(response.status);
     try {
       const body = await response.json();
       detail = extractErrorMessage(body.detail, detail);
@@ -366,7 +387,7 @@ export function uploadInstaller(
           reject(new ApiError(xhr.status, "Unexpected response from the server"));
         }
       } else {
-        let detail = xhr.statusText || `Upload failed (HTTP ${xhr.status})`;
+        let detail = xhr.statusText || statusFallbackMessage(xhr.status);
         try {
           detail = extractErrorMessage(JSON.parse(xhr.responseText).detail, detail);
         } catch {
