@@ -12,6 +12,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Lab, Reservation, ReservationStatus, User
 from app.services import bitstreams as bitstream_service
+from app.services import experiments as experiment_service
 from app.services import objectives as objectives_service
 
 router = APIRouter(tags=["hardware-proxy"])
@@ -246,6 +247,30 @@ async def proxy_tracked_action(
     if lab is None or lab.backend_url is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
 
+    # One active session per board, so the board's active reservation is
+    # whoever is driving it right now. Looked up before the forward
+    # rather than after it (the way the objectives tally is) because this
+    # one has to be able to stop the request, and an experiment refused
+    # only *after* the FPGA was programmed would have refused nothing.
+    reservation = db.scalar(
+        select(Reservation).where(
+            Reservation.lab_id == lab_id,
+            Reservation.status == ReservationStatus.active,
+        )
+    )
+
+    if reservation is not None:
+        # The real boundary for a withheld experiment. The injected
+        # script greys the button out (see frontend/public/lab-progress.js),
+        # but that is a courtesy to the student - anyone with the console
+        # open can re-enable it, and this is what actually decides.
+        blocked = experiment_service.blocked_for_action(db, reservation.user, action)
+        if blocked is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=experiment_service.denial_reason(db, reservation.user, blocked),
+            )
+
     body = await request.body()
     request_data: dict = {}
     content_type = request.headers.get("content-type", "")
@@ -275,25 +300,19 @@ async def proxy_tracked_action(
             "POST", target_url, headers=upstream_headers, params=request.query_params, content=body
         )
 
-    if action in objectives_service.TRACKED_ACTIONS and upstream_response.status_code == 200:
-        # Same rule the other two carve-outs rely on: one active session
-        # per board, so the board's active reservation is whoever is
-        # driving it right now.
-        reservation = db.scalar(
-            select(Reservation).where(
-                Reservation.lab_id == lab_id,
-                Reservation.status == ReservationStatus.active,
-            )
-        )
-        if reservation is not None:
-            response_data: dict = {}
-            try:
-                parsed = upstream_response.json()
-                if isinstance(parsed, dict):
-                    response_data = parsed
-            except ValueError:
-                pass
-            objectives_service.record_action(db, reservation, action, request_data, response_data)
+    if (
+        reservation is not None
+        and action in objectives_service.TRACKED_ACTIONS
+        and upstream_response.status_code == 200
+    ):
+        response_data: dict = {}
+        try:
+            parsed = upstream_response.json()
+            if isinstance(parsed, dict):
+                response_data = parsed
+        except ValueError:
+            pass
+        objectives_service.record_action(db, reservation, action, request_data, response_data)
 
     response_headers = {
         k: v for k, v in upstream_response.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS

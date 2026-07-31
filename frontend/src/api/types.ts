@@ -526,6 +526,34 @@ export interface Group {
   // so rendering it in order with an indent of `depth` reproduces the
   // hierarchy without any client-side tree building.
   depth: number;
+  // Whether this group is listed for students to ask to join.
+  is_open_for_requests: boolean;
+  // Only non-zero for someone allowed to review them.
+  pending_request_count: number;
+}
+
+/** One entry of the experiment catalogue. Code-defined on the backend
+ *  (services/experiments.py) because each entry is bound to specific
+ *  hardware actions and to button ids in the pages CT300 serves. */
+export interface Experiment {
+  key: string;
+  name: string;
+  description: string;
+  boards: string;
+}
+
+/** What a group - or one person - may run. Presented as a checklist of
+ *  what is enabled, though it is stored as restrictions. */
+export interface ExperimentAccess {
+  experiment: Experiment;
+  enabled: boolean;
+  reason: string | null;
+  // Set when the block comes from a parent group (or, for a user, from
+  // one of their groups) rather than from the subject itself - the UI
+  // must not offer a toggle here that would appear to do nothing.
+  inherited_from_group_id: number | null;
+  inherited_from_group_name: string | null;
+}
 }
 
 export interface GroupMember {

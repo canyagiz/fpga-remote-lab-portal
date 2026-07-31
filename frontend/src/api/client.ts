@@ -48,6 +48,8 @@ import {
   UsagePage,
   CalendarEntry,
   CaptchaResponse,
+  Experiment,
+  ExperimentAccess,
   Lab,
   LabAccess,
   LabAccessPolicy,
@@ -535,6 +537,38 @@ export const updateGroup = (
   data: Partial<{ name: string; description: string | null; parent_id: number | null; clear_parent: boolean }>,
 ) => request<Group>(`/api/admin/groups/${id}`, { method: "PATCH", body: JSON.stringify(data) });
 export const deleteGroup = (id: number) => del<MessageResponse>(`/api/admin/groups/${id}`);
+
+// --- experiments inside a board ---
+// A layer below board access above: that decides who may hold a board,
+// this decides which experiments they may run once they do. Restrictions
+// are global, so a block applies on whichever board the experiment
+// appears - see backend services/experiments.py.
+
+export const getExperiments = () => get<Experiment[]>("/api/admin/experiments");
+export const getGroupExperiments = (groupId: number) =>
+  get<ExperimentAccess[]>(`/api/admin/groups/${groupId}/experiments`);
+export const setGroupExperiment = (
+  groupId: number,
+  key: string,
+  enabled: boolean,
+  reason?: string | null,
+) =>
+  request<MessageResponse>(`/api/admin/groups/${groupId}/experiments/${key}`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled, reason: reason ?? null }),
+  });
+export const getUserExperiments = (userId: number) =>
+  get<ExperimentAccess[]>(`/api/admin/users/${userId}/experiments`);
+export const setUserExperiment = (
+  userId: number,
+  key: string,
+  enabled: boolean,
+  reason?: string | null,
+) =>
+  request<MessageResponse>(`/api/admin/users/${userId}/experiments/${key}`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled, reason: reason ?? null }),
+  });
 
 export const addGroupMembers = (id: number, data: { user_ids?: number[]; identifiers?: string[] }) =>
   post<AddMembersResult>(`/api/admin/groups/${id}/members`, data);

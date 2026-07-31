@@ -6,6 +6,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import AdminNav from "../components/AdminNav";
+import UserExperimentsSection from "../components/UserExperimentsSection";
 import * as api from "../api/client";
 import { AdminEntry, AdminUserDetail, AdminUserSummary } from "../api/types";
 import { useAuth } from "../context/AuthContext";
@@ -331,6 +332,8 @@ export default function AdminUsersPage() {
                   <p className="mt-1 text-sm text-muted-foreground">No profile filled in.</p>
                 )}
               </section>
+
+              <UserExperimentsSection userId={detail.id} />
 
               <section className="mt-5">
                 <h3 className="text-sm font-semibold">Reservation history ({detail.reservations.length})</h3>

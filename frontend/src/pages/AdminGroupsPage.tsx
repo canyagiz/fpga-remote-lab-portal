@@ -6,6 +6,7 @@ import AdminNav from "../components/AdminNav";
 import * as api from "../api/client";
 import {
   AddMembersResult,
+  ExperimentAccess,
   Group,
   GroupDetail,
   Invitation,
@@ -42,6 +43,7 @@ export default function AdminGroupsPage() {
   // the board rather than about whichever group happens to be open.
   const [quotas, setQuotas] = useState<Quota[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [experiments, setExperiments] = useState<ExperimentAccess[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   // Which board's group picker is expanded. One at a time - four boards
   // times a dozen courses of permanently-visible checkboxes would bury
@@ -90,7 +92,12 @@ export default function AdminGroupsPage() {
 
   async function refreshDetail(id: number) {
     try {
-      setDetail(await api.getGroupDetail(id));
+      const [group, access] = await Promise.all([
+        api.getGroupDetail(id),
+        api.getGroupExperiments(id),
+      ]);
+      setDetail(group);
+      setExperiments(access);
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to load that group");
     }
@@ -174,6 +181,31 @@ export default function AdminGroupsPage() {
       await refreshDetail(detail.id);
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Could not assign those instructors");
+    }
+  }
+
+  async function handleExperiment(entry: ExperimentAccess) {
+    if (!detail) return;
+    const key = entry.experiment.key;
+    // Asked for only when withholding: the note is shown to the student
+    // on the disabled button, and "why can't I click this" with no answer
+    // is the support e-mail this whole panel is meant to prevent.
+    let reason: string | null = null;
+    if (entry.enabled) {
+      reason = prompt(
+        `Withhold "${entry.experiment.name}" from ${detail.name}.\n\n` +
+          `Students in this group will see this on the greyed-out button - ` +
+          `"not covered until week 9" saves them asking. Optional.`,
+        "",
+      );
+      if (reason === null) return;
+    }
+    try {
+      const result = await api.setGroupExperiment(detail.id, key, !entry.enabled, reason || null);
+      showSuccess(result.message);
+      setExperiments(await api.getGroupExperiments(detail.id));
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Could not change that");
     }
   }
 
@@ -603,6 +635,70 @@ export default function AdminGroupsPage() {
                     No quota - the global default applies to this group, and it cannot use any board
                     that has been restricted to selected groups.
                   </li>
+                )}
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-border bg-card p-4">
+              <h4 className="mb-1 text-sm font-semibold">Experiments allowed</h4>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Separate from board access above: a group let onto a board can still be kept off one
+                specific experiment on it. A restriction here follows the experiment to every board it
+                appears on.
+              </p>
+
+              <ul className="space-y-2 text-sm">
+                {experiments.map((entry) => {
+                  const inherited = entry.inherited_from_group_id !== null;
+                  return (
+                    <li
+                      key={entry.experiment.key}
+                      className="flex flex-wrap items-start justify-between gap-2 border-b border-border/60 pb-2 last:border-0 last:pb-0"
+                    >
+                      <span className="min-w-0" style={{ opacity: entry.enabled ? 1 : 0.6 }}>
+                        <span className="flex flex-wrap items-center gap-2 font-medium">
+                          {entry.experiment.name}
+                          {!entry.enabled && (
+                            <Badge variant="outline" className="normal-case">
+                              {inherited
+                                ? `off via ${entry.inherited_from_group_name}`
+                                : "withheld"}
+                            </Badge>
+                          )}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {entry.experiment.description} · {entry.experiment.boards}
+                        </span>
+                        {entry.reason && (
+                          <span className="mt-0.5 block text-xs italic text-muted-foreground">
+                            Students are told: {entry.reason}
+                          </span>
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        // A block inherited from a parent course cannot be
+                        // lifted from here - the row belongs to that group,
+                        // and a button that silently did nothing would be
+                        // worse than one that is plainly unavailable.
+                        disabled={inherited}
+                        title={
+                          inherited
+                            ? `Withheld by ${entry.inherited_from_group_name} - change it on that group`
+                            : undefined
+                        }
+                        onClick={() => handleExperiment(entry)}
+                      >
+                        {entry.enabled ? "Withhold" : "Enable"}
+                      </Button>
+                    </li>
+                  );
+                })}
+                {!experiments.length && (
+                  <li className="text-muted-foreground">No experiments in the catalogue.</li>
                 )}
               </ul>
             </div>

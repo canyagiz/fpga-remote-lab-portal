@@ -17,6 +17,7 @@ from app.models import Lab
 from app.routers import (
     admin,
     admin_bitstreams,
+    admin_experiments,
     admin_groups,
     admin_objectives,
     admin_settings,
@@ -177,6 +178,9 @@ app.include_router(admin.router, prefix="/api")
 # for the panel below) and its own service layer.
 app.include_router(admin_stats.router, prefix="/api")
 app.include_router(admin_groups.router, prefix="/api")
+# Experiments *inside* a board, as opposed to access to the board itself
+# (admin_groups above). See routers/admin_experiments.py.
+app.include_router(admin_experiments.router, prefix="/api")
 app.include_router(admin_bitstreams.router, prefix="/api")
 app.include_router(admin_objectives.router, prefix="/api")
 app.include_router(admin_settings.router, prefix="/api")

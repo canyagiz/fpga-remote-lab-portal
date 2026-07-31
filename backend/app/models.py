@@ -4,6 +4,7 @@ from datetime import date, datetime, time
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -1061,6 +1062,70 @@ class GroupLabPermission(Base):
 
     __table_args__ = (
         UniqueConstraint("group_id", "lab_id", name="uq_group_lab_permission"),
+    )
+
+
+class ExperimentRestriction(Base):
+    """One experiment withheld from one group, or from one person.
+
+    The counterpart to GroupLabPermission a level down: that one says who
+    may hold a board, this one says what they may not do while holding
+    it. Restrictions are global rather than per board on purpose - the
+    same experiments appear on several boards, so "this course does not
+    do lane detection" has to hold wherever they open it (see
+    services/experiments.py).
+
+    Stored as subtractions rather than grants, so an experiment added to
+    the catalogue later is available to everyone instead of silently
+    disappearing for every group nobody thought to update. The admin UI
+    still presents it as a list of enabled experiments - unticking one is
+    what writes a row here.
+
+    experiment_key is a plain string, not a foreign key: the catalogue
+    lives in code because each entry is bound to hardware traffic and to
+    button ids in pages CT300 serves, so there is no table for it to
+    point at. A row whose key no longer exists in the catalogue is inert
+    and ignored on read.
+    """
+
+    __tablename__ = "experiment_restrictions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    experiment_key: Mapped[str] = mapped_column(String(50), index=True)
+    # Exactly one of these is set - see the check constraint below. Two
+    # nullable columns rather than two tables because the resolution is
+    # one query either way (services/experiments.py::blocked_keys), and
+    # splitting them would mean writing that query twice.
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    # Shown to whoever looks at the restriction later, and to the student
+    # in the lab as the explanation on the disabled button - a control
+    # that is greyed out with no reason given is the kind of thing that
+    # turns into a support e-mail.
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    group: Mapped["Group | None"] = relationship()
+    user: Mapped["User | None"] = relationship(foreign_keys=[user_id])
+
+    __table_args__ = (
+        # NULLs do not collide in a unique index, so these two constraints
+        # each only police their own kind of row: the first dedupes group
+        # restrictions, the second dedupes per-user ones.
+        UniqueConstraint("experiment_key", "group_id", name="uq_experiment_restriction_group"),
+        UniqueConstraint("experiment_key", "user_id", name="uq_experiment_restriction_user"),
+        CheckConstraint(
+            "(group_id IS NOT NULL AND user_id IS NULL) "
+            "OR (group_id IS NULL AND user_id IS NOT NULL)",
+            name="ck_experiment_restriction_one_subject",
+        ),
     )
 
 

@@ -128,6 +128,70 @@
     root.querySelector(".alldone").hidden = !state.all_required_done;
   }
 
+  /*
+   * Experiments this user's course does not include.
+   *
+   * Cosmetic on purpose: the request is refused by the observing proxy
+   * whether or not the button was ever disabled (see
+   * backend/app/routers/hardware_proxy.py). All this does is spare the
+   * student pressing something that was always going to fail, and say why.
+   *
+   * Re-applied on every poll rather than once at startup, because the
+   * overlays' own scripts re-enable their buttons freely - the Cyclone
+   * page flips bitfile*_button back on when a programming run finishes,
+   * so a one-shot disable would survive about four seconds.
+   */
+  function applyRestrictions() {
+    var blocked = (state && state.blocked_experiments) || [];
+    for (var i = 0; i < blocked.length; i++) {
+      var experiment = blocked[i];
+      var note =
+        experiment.reason ||
+        '"' + experiment.name + '" is not part of your course. Ask your instructor if you need it.';
+      for (var j = 0; j < experiment.button_ids.length; j++) {
+        var el = document.getElementById(experiment.button_ids[j]);
+        if (!el) continue;
+        // The carousel arrows exist on every board while the experiment
+        // buttons do not, so a missing id is normal, not an error.
+        el.disabled = true;
+        el.title = note;
+        el.style.opacity = "0.45";
+        el.style.cursor = "not-allowed";
+        el.setAttribute("aria-disabled", "true");
+        // Deliberately NOT pointer-events:none. That would stop the click
+        // and the hover, and the tooltip above is the only place the
+        // reason is written - a greyed-out control nobody can interrogate
+        // is exactly the thing that turns into a support e-mail. Clicks
+        // are swallowed by guardBlocked() instead.
+        el.setAttribute("data-fpga-blocked", note);
+      }
+    }
+  }
+
+  /*
+   * Swallow a click on a withheld control and say why.
+   *
+   * Capture phase on the document, same technique as guardLogout below:
+   * it runs before the event reaches the element, which is what lets
+   * stopPropagation keep the overlay's inline handler from firing. That
+   * matters for the boards whose controls are <a href="javascript:...">,
+   * where `disabled` is not a thing the element honours at all.
+   */
+  function guardBlocked() {
+    document.addEventListener(
+      "click",
+      function (event) {
+        var target = event.target;
+        var el = target && target.closest ? target.closest("[data-fpga-blocked]") : null;
+        if (!el) return;
+        event.preventDefault();
+        event.stopPropagation();
+        window.alert(el.getAttribute("data-fpga-blocked"));
+      },
+      true
+    );
+  }
+
   function refresh() {
     // Same origin as the portal even though the page came from the
     // hardware container, so the session cookie rides along untouched.
@@ -146,6 +210,10 @@
         if (data) {
           state = data;
           render();
+          // Outside render(), which returns early when the board has no
+          // objectives configured - a withheld experiment has to be
+          // greyed out on those boards too.
+          applyRestrictions();
         }
       })
       .catch(function () {
@@ -239,6 +307,7 @@
   function start() {
     watchRequests();
     guardLogout();
+    guardBlocked();
     refresh();
     pollTimer = setInterval(refresh, POLL_MS);
     // Coming back to the tab is the most likely moment for the panel to be

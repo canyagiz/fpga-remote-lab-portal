@@ -1230,6 +1230,58 @@ class QuotaOut(BaseModel):
     lab_access_policy: LabAccessPolicy
 
 
+class ExperimentOut(BaseModel):
+    """One entry of the code-defined experiment catalogue."""
+
+    key: str
+    name: str
+    description: str
+    # Where it turns up, as prose for the admin list. The catalogue is
+    # global - an experiment is not owned by one board - so this is a
+    # hint, not a filter.
+    boards: str
+
+
+class GroupExperimentAccessOut(BaseModel):
+    """What one group may run, as a checklist rather than a list of bans.
+
+    Presented the way an admin thinks about it ("which experiments does
+    this course do"), even though it is stored as subtractions - see
+    models.ExperimentRestriction for why the storage is the other way up.
+    """
+
+    experiment: ExperimentOut
+    enabled: bool
+    reason: str | None = None
+    # True when the block comes from a parent group rather than this one,
+    # so the UI can show it as inherited instead of offering a toggle
+    # that would appear not to work.
+    inherited_from_group_id: int | None = None
+    inherited_from_group_name: str | None = None
+
+
+class ExperimentAccessUpdate(BaseModel):
+    enabled: bool
+    # Shown to the student on the disabled button, so it is worth
+    # writing something. Ignored when enabling.
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class BlockedExperimentOut(BaseModel):
+    """A withheld experiment, as the in-lab script needs it.
+
+    Carries the button ids rather than a CSS selector: the ids are stable
+    and load-bearing in the overlays CT300 serves (their own JS looks
+    them up), which is what makes them safe to key on from a script
+    injected from outside.
+    """
+
+    key: str
+    name: str
+    reason: str | None
+    button_ids: list[str]
+
+
 
 class EffectiveQuotaOut(BaseModel):
     """What a specific user actually gets on a specific lab, and why."""
@@ -1521,6 +1573,12 @@ class SessionProgressOut(BaseModel):
     required_done: int
     all_required_done: bool
     completed_at: datetime | None
+    # Rides along on the poll the in-lab widget already makes rather than
+    # getting an endpoint of its own: the script needs both on the same
+    # cadence, and a second same-origin poll every few seconds against
+    # the same session would buy nothing. Empty for almost every session,
+    # since restrictions are opt-in.
+    blocked_experiments: list[BlockedExperimentOut] = Field(default_factory=list)
 
 
 class ReservationEventOut(BaseModel):

@@ -9,6 +9,7 @@ from app.database import get_db
 from app.deps import get_current_user, require_admin
 from app.models import Lab, Reservation, ReservationAccessType, ReservationStatus, User, UserRole
 from app.schemas import (
+    BlockedExperimentOut,
     LabAccessOut,
     LabAccessPolicyUpdate,
     LabCreate,
@@ -19,6 +20,7 @@ from app.schemas import (
 )
 from app.services.availability import next_available_at
 from app.services import deployments
+from app.services import experiments as experiment_service
 from app.services import lab_access
 from app.services import objectives as objectives_service
 from app.services import quota as quota_service
@@ -365,4 +367,23 @@ def my_session_progress(db: Session = Depends(get_db), user: User = Depends(get_
     )
     if reservation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active session")
-    return SessionProgressOut(**objectives_service.progress_for(db, reservation))
+
+    # Which controls the page should grey out, computed here rather than
+    # left to the script: the browser must never be the thing deciding
+    # what this user may run. The proxy refuses the action regardless
+    # (see routers/hardware_proxy.py) - this only spares the student
+    # pressing a button that was always going to fail.
+    blocked = []
+    for key in sorted(experiment_service.blocked_keys(db, user)):
+        experiment = experiment_service.BY_KEY[key]
+        blocked.append(
+            BlockedExperimentOut(
+                key=experiment.key,
+                name=experiment.name,
+                reason=experiment_service.restriction_reason(db, user, key),
+                button_ids=list(experiment.button_ids),
+            )
+        )
+    return SessionProgressOut(
+        **objectives_service.progress_for(db, reservation), blocked_experiments=blocked
+    )
