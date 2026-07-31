@@ -138,7 +138,12 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     # any pydantic-level rejection can't happen before this point either -
     # otherwise FastAPI would 422 the request before this function body
     # (and this check) ever ran.
-    ip_address = request.client.host if request.client else "unknown"
+    # `or "unknown"`, not just the None-client guard: uvicorn runs with
+    # --proxy-headers, and when every hop in X-Forwarded-For is itself a
+    # trusted proxy it hands back a client whose host is None. That None
+    # reached the NOT NULL ip_address column below and turned the whole
+    # request into a 500.
+    ip_address = (request.client.host if request.client else None) or "unknown"
     now = datetime.utcnow()
     window_start = now - timedelta(minutes=settings.registration_rate_limit_window_minutes)
     recent_attempt_times = db.scalars(
@@ -307,7 +312,12 @@ def start_guest_session(request: Request, db: Session = Depends(get_db)):
     the extra round trip to fetch a token first would only cost the
     "one click" experience this exists for.
     """
-    ip_address = request.client.host if request.client else "unknown"
+    # `or "unknown"`, not just the None-client guard: uvicorn runs with
+    # --proxy-headers, and when every hop in X-Forwarded-For is itself a
+    # trusted proxy it hands back a client whose host is None. That None
+    # reached the NOT NULL ip_address column below and turned the whole
+    # request into a 500.
+    ip_address = (request.client.host if request.client else None) or "unknown"
     retry_at = _guest_rate_limit_retry_at(db, ip_address)
     if retry_at is not None:
         wait_seconds = max(int((retry_at - datetime.utcnow()).total_seconds()), 1)
@@ -363,7 +373,12 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     # comparison (bcrypt is slow on purpose, but that's not a substitute
     # for an actual lockout: it only throttles a single worker's request
     # rate, not a distributed/parallel guesser).
-    ip_address = request.client.host if request.client else "unknown"
+    # `or "unknown"`, not just the None-client guard: uvicorn runs with
+    # --proxy-headers, and when every hop in X-Forwarded-For is itself a
+    # trusted proxy it hands back a client whose host is None. That None
+    # reached the NOT NULL ip_address column below and turned the whole
+    # request into a 500.
+    ip_address = (request.client.host if request.client else None) or "unknown"
     retry_at = _login_rate_limit_retry_at(db, ip_address)
     if retry_at is not None:
         wait_seconds = max(int((retry_at - datetime.utcnow()).total_seconds()), 1)
