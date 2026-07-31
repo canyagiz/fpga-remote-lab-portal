@@ -824,6 +824,12 @@ class ShuttleAddressUpdate(BaseModel):
     address: str = Field(min_length=1, max_length=255)
 
 
+class ShuttleNameUpdate(BaseModel):
+    # Purely cosmetic - reporting is keyed off the agent token, never off
+    # this, so renaming never touches a running session.
+    name: str = Field(min_length=1, max_length=100)
+
+
 class BoardUpdate(BaseModel):
     """Fields a human can revise after registration.
 

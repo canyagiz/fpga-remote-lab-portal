@@ -277,6 +277,8 @@ export const rotateShuttleToken = (id: number) =>
   post<ShuttleEnrolled>(`/api/admin/fleet/shuttles/${id}/rotate-token`);
 export const setShuttleAddress = (id: number, address: string) =>
   put<Shuttle>(`/api/admin/fleet/shuttles/${id}/address`, { address });
+export const renameShuttle = (id: number, name: string) =>
+  put<Shuttle>(`/api/admin/fleet/shuttles/${id}/name`, { name });
 export const deleteShuttle = (id: number) =>
   del<MessageResponse>(`/api/admin/fleet/shuttles/${id}`);
 export const triggerRepoUpdate = (shuttleId: number, repoName: string) =>

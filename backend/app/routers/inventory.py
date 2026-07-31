@@ -57,6 +57,7 @@ from app.schemas import (
     SerialCollisionOut,
     ShuttleAddressUpdate,
     ShuttleEnrolled,
+    ShuttleNameUpdate,
     ShuttleOut,
     ShuttleRepoStatusOut,
     UnclaimedDeviceOut,
@@ -867,6 +868,30 @@ def delete_deployment(deployment_id: int, db: Session = Depends(get_db)):
     return MessageOut(
         success=True, message=f"{name} is no longer bound to a board; its static URL applies again"
     )
+
+
+@admin_router.put("/shuttles/{shuttle_id}/name", response_model=ShuttleOut)
+def rename_shuttle(shuttle_id: int, payload: ShuttleNameUpdate, db: Session = Depends(get_db)):
+    """Change a shuttle's admin-chosen label.
+
+    Reporting is keyed off the agent's token, never off this name (see
+    Shuttle.name), so renaming never disturbs a running agent or session
+    - it only changes what the fleet page displays.
+    """
+    shuttle = db.get(Shuttle, shuttle_id)
+    if shuttle is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shuttle not found")
+    shuttle.name = payload.name.strip()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A shuttle with that name already exists",
+        )
+    db.refresh(shuttle)
+    return _shuttle_out(db, shuttle)
 
 
 @admin_router.put("/shuttles/{shuttle_id}/address", response_model=ShuttleOut)

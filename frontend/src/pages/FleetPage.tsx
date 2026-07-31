@@ -267,6 +267,7 @@ export default function FleetPage() {
   const [gapFix, setGapFix] = useState<GapFix | null>(null);
   const [resolvingCollision, setResolvingCollision] = useState<SerialCollision | null>(null);
   const [addressShuttle, setAddressShuttle] = useState<Shuttle | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Shuttle | null>(null);
   const [provTarget, setProvTarget] = useState<Shuttle | null>(null);
   const [lastRefresh, setLastRefresh] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -388,6 +389,21 @@ export default function FleetPage() {
       await refresh();
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to set address");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveRename(shuttle: Shuttle, name: string) {
+    if (!name.trim()) return;
+    setBusy(`rename-${shuttle.id}`);
+    try {
+      await api.renameShuttle(shuttle.id, name.trim());
+      showSuccess(`Renamed to ${name.trim()}`);
+      setRenameTarget(null);
+      await refresh();
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to rename shuttle");
     } finally {
       setBusy(null);
     }
@@ -900,6 +916,9 @@ export default function FleetPage() {
                               <TableCell className="text-muted-foreground">{formatWhen(s.last_report_at)}</TableCell>
                               <TableCell className="text-right">
                                 <div className="flex justify-end gap-2">
+                                  <Button size="sm" variant="secondary" disabled={busy === `rename-${s.id}`} onClick={() => setRenameTarget(s)}>
+                                    Rename
+                                  </Button>
                                   <Button size="sm" variant="secondary" disabled={busy === `addr-${s.id}`} onClick={() => handleAddress(s)}>
                                     Set address
                                   </Button>
@@ -1469,6 +1488,12 @@ export default function FleetPage() {
         onClose={() => setAddressShuttle(null)}
         onSave={(v) => addressShuttle && saveAddress(addressShuttle, v)}
       />
+      <RenameDialog
+        open={renameTarget !== null}
+        shuttle={renameTarget}
+        onClose={() => setRenameTarget(null)}
+        onSave={(v) => renameTarget && saveRename(renameTarget, v)}
+      />
       <ProvisionWizard shuttle={provTarget} onClose={() => setProvTarget(null)} onDone={refresh} />
     </div>
   );
@@ -1576,6 +1601,49 @@ function PickerDialog({
             Cancel
           </Button>
           <Button onClick={() => onSave(value)}>Save</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Just the admin-chosen label — unlike address/GPIO there is no network
+ *  to pick from and no "leave blank to clear" (a shuttle always needs a
+ *  name), so this is a plain required text field rather than a PickerDialog. */
+function RenameDialog({
+  open,
+  shuttle,
+  onSave,
+  onClose,
+}: {
+  open: boolean;
+  shuttle: Shuttle | null;
+  onSave: (name: string) => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState(shuttle?.name ?? "");
+  useEffect(() => {
+    setValue(shuttle?.name ?? "");
+  }, [shuttle, open]);
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-sm">
+        <h2 className="text-lg font-semibold">Rename {shuttle?.name}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Only the label shown here changes — the agent keeps reporting under its existing token regardless of what
+          it's called.
+        </p>
+        <div className="mt-4">
+          <Input value={value} onChange={(e) => setValue(e.target.value)} placeholder="Shuttle name" />
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!value.trim()} onClick={() => onSave(value.trim())}>
+            Save
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
