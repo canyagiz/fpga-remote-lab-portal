@@ -910,6 +910,20 @@ class ProvisionRequest(BaseModel):
                 "network_mode=manual requires both lab_ip and agent_ip - "
                 "this network has no DHCP to fall back to."
             )
+        # Confirmed in practice on shuttle13: nothing else caught the same
+        # address being entered for both, so both containers came up with
+        # the identical static IP - an active layer-2 collision (whichever
+        # one last answered ARP "won", intermittently, until one container's
+        # own networking effectively stopped working at all).
+        if (
+            self.network_mode == "manual"
+            and self.lab_ip.strip()
+            and self.lab_ip.strip() == self.agent_ip.strip()
+        ):
+            raise ValueError(
+                "lab_ip and agent_ip must be different addresses - both "
+                f"containers would otherwise collide on {self.lab_ip.strip()}."
+            )
         return self
 
 
