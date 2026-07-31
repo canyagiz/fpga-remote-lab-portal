@@ -71,6 +71,14 @@ def get_public_profile(
 def update_my_profile(
     payload: ProfileUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
+    if user.is_guest:
+        # Same boundary philosophy as reservations.py::_require_demo_for_guest -
+        # the frontend already hides the edit form for a guest, this is the
+        # actual enforcement since a client-side toggle proves nothing.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Guest accounts can't edit their profile. Register for a free account to save your info.",
+        )
     if user.profile is None:
         profile = UserProfile(user_id=user.id)
         db.add(profile)

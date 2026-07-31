@@ -62,6 +62,20 @@ def test_profile_requires_authentication(client):
     assert response.status_code == 401
 
 
+def test_guest_cannot_update_profile(client):
+    """The edit form is hidden client-side for a guest (ProfilePage.tsx),
+    but that is only UX - a request that reaches PUT /api/profile directly
+    must still be refused, same boundary philosophy as
+    test_reservations.py::test_guest_cannot_schedule_a_future_lab_reservation."""
+    assert client.post("/api/auth/guest").status_code == 200
+
+    response = client.put("/api/profile", json={"full_name": "Someone Else"})
+    assert response.status_code == 403
+
+    # And the guest's profile was left untouched.
+    assert client.get("/api/profile").json()["full_name"] is None
+
+
 def test_profile_rejects_an_unreasonable_date_of_birth(client):
     register(client, "user1", "user1@example.com")
     login(client, "user1")

@@ -8,6 +8,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import CourseGroupsCard from "../components/CourseGroupsCard";
 import PasswordInput from "../components/PasswordInput";
 import * as api from "../api/client";
 import { LabUsageStat, MyStats, Profile } from "../api/types";
@@ -178,6 +179,10 @@ function FieldVisibilityToggle({
 
 export default function ProfilePage() {
   const { user, logout } = useAuth();
+  // Guests are ephemeral throwaway accounts (see User.is_guest) - the edit
+  // form/danger zone are hidden here for UX, but the real boundary is the
+  // 403 in routers/profile.py::update_my_profile.
+  const isGuest = user?.is_guest ?? false;
   const { showError, showSuccess } = useToast();
   const navigate = useNavigate();
   const [profile, setProfile] = useState<Profile>(emptyProfile);
@@ -217,6 +222,11 @@ export default function ProfilePage() {
   }, []);
 
   useEffect(() => {
+    // A guest never sees the activity section (throwaway single-visit
+    // account, nothing meaningful to show) - skip the fetch/poll entirely
+    // rather than fetch data that's never rendered.
+    if (isGuest) return;
+
     async function refreshStats() {
       try {
         setStats(await api.getMyStats());
@@ -231,7 +241,7 @@ export default function ProfilePage() {
     // data before this moved here.
     const interval = setInterval(refreshStats, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isGuest]);
 
   const reservationSummary = stats
     ? [
@@ -313,7 +323,7 @@ export default function ProfilePage() {
         </div>
       </div>
 
-      {stats && (
+      {stats && !isGuest && (
         <>
           <h2 className="mt-8 mb-3 text-lg font-semibold">Your activity</h2>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -369,236 +379,258 @@ export default function ProfilePage() {
         </>
       )}
 
-      {/* Master switch: while off, GET /api/profile/{username} shows nothing
-          at all, regardless of any individual field switch below - those
-          switches stay exactly as set (see setHidden/isHidden), they just
-          stop mattering until sharing is turned back on. */}
-      <Card className="mt-6 border-2" style={{ borderColor: profile.is_public ? undefined : "var(--warning)" }}>
-        <CardContent className="flex items-center justify-between gap-4 py-4">
-          <div className="flex items-center gap-3">
-            {profile.is_public ? (
-              <Eye className="size-5 text-success" />
-            ) : (
-              <Lock className="size-5 text-warning-muted-foreground" />
-            )}
-            <div>
-              <p className="text-sm font-semibold">
-                {profile.is_public ? "Your profile is visible to other users" : "Your profile is private"}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {profile.is_public
-                  ? "Anyone signed in can view it (e.g. by tapping your name on the Calendar)."
-                  : "Nobody can view it until you share it again - your field settings below are kept as-is."}
-              </p>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant={profile.is_public ? "outline" : "default"}
-            size="sm"
-            className="shrink-0"
-            onClick={() => updateField("is_public", !profile.is_public)}
-          >
-            {profile.is_public ? "Don't share my profile" : "Share my profile"}
-          </Button>
-        </CardContent>
-      </Card>
-
-      <form onSubmit={handleSubmit} className="mt-6 space-y-6">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lg">
-              <User className="size-4.5 text-muted-foreground" />
-              About you
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-5">
-            <div className="space-y-1.5">
-              <Label htmlFor="full_name">Full name</Label>
-              <Input
-                id="full_name"
-                value={profile.full_name ?? ""}
-                onChange={(e) => updateField("full_name", e.target.value || null)}
-              />
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="school" className="flex items-center gap-1.5">
-                    <Building className="size-3.5 text-muted-foreground" /> School
-                  </Label>
-                  <FieldVisibilityToggle
-                    hidden={isHidden("school")}
-                    disabledByMaster={!profile.is_public}
-                    onChange={(h) => setHidden("school", h)}
-                  />
-                </div>
-                <Input
-                  id="school"
-                  value={profile.school ?? ""}
-                  onChange={(e) => updateField("school", e.target.value || null)}
-                  placeholder="Hochschule Bonn-Rhein-Sieg"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="department">Department</Label>
-                  <FieldVisibilityToggle
-                    hidden={isHidden("department")}
-                    disabledByMaster={!profile.is_public}
-                    onChange={(h) => setHidden("department", h)}
-                  />
-                </div>
-                <Input
-                  id="department"
-                  value={profile.department ?? ""}
-                  onChange={(e) => updateField("department", e.target.value || null)}
-                  placeholder="Electrical Engineering"
-                />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="date_of_birth" className="flex items-center gap-1.5">
-                  <Calendar className="size-3.5 text-muted-foreground" /> Date of birth
-                </Label>
-                <FieldVisibilityToggle
-                  hidden={isHidden("date_of_birth")}
-                  disabledByMaster={!profile.is_public}
-                  onChange={(h) => setHidden("date_of_birth", h)}
-                />
-              </div>
-              <Input
-                id="date_of_birth"
-                type="date"
-                min={MIN_DATE_OF_BIRTH}
-                max={MAX_DATE_OF_BIRTH}
-                className="max-w-44"
-                value={profile.date_of_birth ?? ""}
-                onChange={(e) => updateField("date_of_birth", e.target.value || null)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="bio">Bio</Label>
-                <FieldVisibilityToggle
-                  hidden={isHidden("bio")}
-                  disabledByMaster={!profile.is_public}
-                  onChange={(h) => setHidden("bio", h)}
-                />
-              </div>
-              <textarea
-                id="bio"
-                value={profile.bio ?? ""}
-                onChange={(e) => updateField("bio", e.target.value || null)}
-                rows={3}
-                className="flex w-full rounded-md border border-input bg-card px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-            </div>
+      {isGuest ? (
+        // Guests are throwaway accounts with no password they know (see
+        // User.is_guest) - there is nothing here for them to edit or
+        // delete, so the whole editing section is replaced with a note
+        // instead of a form that would just 403 on submit.
+        <Card className="mt-6">
+          <CardContent className="flex flex-col items-center gap-2 py-8 text-center">
+            <Lock className="size-6 text-muted-foreground" />
+            <p className="text-sm text-muted-foreground">
+              Guest accounts don&apos;t have an editable profile. Register for a free account to save
+              your details and manage your profile.
+            </p>
           </CardContent>
         </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lg">
-              <ExternalLink className="size-4.5 text-muted-foreground" />
-              Social media
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-5">
-            {SOCIAL_PLATFORMS.map(({ key, label, placeholder }) => (
-              <div key={key} className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor={`social-${key}`}>{label}</Label>
-                  <FieldVisibilityToggle
-                    hidden={isHidden(`social:${key}`)}
-                    disabledByMaster={!profile.is_public}
-                    onChange={(h) => setHidden(`social:${key}`, h)}
-                  />
+      ) : (
+        <>
+          {/* Master switch: while off, GET /api/profile/{username} shows nothing
+              at all, regardless of any individual field switch below - those
+              switches stay exactly as set (see setHidden/isHidden), they just
+              stop mattering until sharing is turned back on. */}
+          <Card className="mt-6 border-2" style={{ borderColor: profile.is_public ? undefined : "var(--warning)" }}>
+            <CardContent className="flex items-center justify-between gap-4 py-4">
+              <div className="flex items-center gap-3">
+                {profile.is_public ? (
+                  <Eye className="size-5 text-success" />
+                ) : (
+                  <Lock className="size-5 text-warning-muted-foreground" />
+                )}
+                <div>
+                  <p className="text-sm font-semibold">
+                    {profile.is_public ? "Your profile is visible to other users" : "Your profile is private"}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {profile.is_public
+                      ? "Anyone signed in can view it (e.g. by tapping your name on the Calendar)."
+                      : "Nobody can view it until you share it again - your field settings below are kept as-is."}
+                  </p>
                 </div>
-                <Input
-                  id={`social-${key}`}
-                  value={profile.social_links?.[key] ?? ""}
-                  onChange={(e) => updateSocialLink(key, e.target.value)}
-                  placeholder={placeholder}
-                />
               </div>
-            ))}
-          </CardContent>
-        </Card>
-
-        <div className="flex items-center gap-3">
-          <Button type="submit" disabled={saving}>
-            Save changes
-          </Button>
-        </div>
-      </form>
-
-      {/* Danger zone */}
-      <Card className="mt-8 border-2" style={{ borderColor: "var(--destructive)" }}>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-lg">
-            <Trash2 className="h-5 w-5" style={{ color: "var(--destructive)" }} />
-            Delete account
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            Permanently delete your account and all of your data, including your reservation history. This
-            cannot be undone.
-          </p>
-          <Button
-            type="button"
-            variant="destructive"
-            className="shrink-0"
-            onClick={() => {
-              setDeletePassword("");
-              setDeleteOpen(true);
-            }}
-          >
-            Delete account
-          </Button>
-        </CardContent>
-      </Card>
-
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={(open) => {
-          if (!deleting) setDeleteOpen(open);
-        }}
-      >
-        <DialogContent>
-          <h2 className="text-lg font-semibold">Delete your account?</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            This permanently deletes your account, profile, and all reservation history. Enter your password
-            to confirm.
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleDeleteAccount();
-            }}
-          >
-            <div className="mt-4 space-y-2">
-              <Label htmlFor="delete-password">Password</Label>
-              <PasswordInput
-                id="delete-password"
-                value={deletePassword}
-                onChange={setDeletePassword}
-                autoComplete="current-password"
-              />
-            </div>
-            <div className="mt-6 flex justify-end gap-2">
-              <Button type="button" variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>
-                Cancel
+              <Button
+                type="button"
+                variant={profile.is_public ? "outline" : "default"}
+                size="sm"
+                className="shrink-0"
+                onClick={() => updateField("is_public", !profile.is_public)}
+              >
+                {profile.is_public ? "Don't share my profile" : "Share my profile"}
               </Button>
-              <Button type="submit" variant="destructive" disabled={deleting || !deletePassword}>
-                {deleting ? "Deleting…" : "Delete account"}
+            </CardContent>
+          </Card>
+
+          {/* Renders nothing unless there is a group to ask about or an
+              application of the user's own outstanding - see the component. */}
+          <CourseGroupsCard />
+
+          <form onSubmit={handleSubmit} className="mt-6 space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-lg">
+                  <User className="size-4.5 text-muted-foreground" />
+                  About you
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                <div className="space-y-1.5">
+                  <Label htmlFor="full_name">Full name</Label>
+                  <Input
+                    id="full_name"
+                    value={profile.full_name ?? ""}
+                    onChange={(e) => updateField("full_name", e.target.value || null)}
+                  />
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="school" className="flex items-center gap-1.5">
+                        <Building className="size-3.5 text-muted-foreground" /> School
+                      </Label>
+                      <FieldVisibilityToggle
+                        hidden={isHidden("school")}
+                        disabledByMaster={!profile.is_public}
+                        onChange={(h) => setHidden("school", h)}
+                      />
+                    </div>
+                    <Input
+                      id="school"
+                      value={profile.school ?? ""}
+                      onChange={(e) => updateField("school", e.target.value || null)}
+                      placeholder="Hochschule Bonn-Rhein-Sieg"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="department">Department</Label>
+                      <FieldVisibilityToggle
+                        hidden={isHidden("department")}
+                        disabledByMaster={!profile.is_public}
+                        onChange={(h) => setHidden("department", h)}
+                      />
+                    </div>
+                    <Input
+                      id="department"
+                      value={profile.department ?? ""}
+                      onChange={(e) => updateField("department", e.target.value || null)}
+                      placeholder="Electrical Engineering"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="date_of_birth" className="flex items-center gap-1.5">
+                      <Calendar className="size-3.5 text-muted-foreground" /> Date of birth
+                    </Label>
+                    <FieldVisibilityToggle
+                      hidden={isHidden("date_of_birth")}
+                      disabledByMaster={!profile.is_public}
+                      onChange={(h) => setHidden("date_of_birth", h)}
+                    />
+                  </div>
+                  <Input
+                    id="date_of_birth"
+                    type="date"
+                    min={MIN_DATE_OF_BIRTH}
+                    max={MAX_DATE_OF_BIRTH}
+                    className="max-w-44"
+                    value={profile.date_of_birth ?? ""}
+                    onChange={(e) => updateField("date_of_birth", e.target.value || null)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="bio">Bio</Label>
+                    <FieldVisibilityToggle
+                      hidden={isHidden("bio")}
+                      disabledByMaster={!profile.is_public}
+                      onChange={(h) => setHidden("bio", h)}
+                    />
+                  </div>
+                  <textarea
+                    id="bio"
+                    value={profile.bio ?? ""}
+                    onChange={(e) => updateField("bio", e.target.value || null)}
+                    rows={3}
+                    className="flex w-full rounded-md border border-input bg-card px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-lg">
+                  <ExternalLink className="size-4.5 text-muted-foreground" />
+                  Social media
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                {SOCIAL_PLATFORMS.map(({ key, label, placeholder }) => (
+                  <div key={key} className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor={`social-${key}`}>{label}</Label>
+                      <FieldVisibilityToggle
+                        hidden={isHidden(`social:${key}`)}
+                        disabledByMaster={!profile.is_public}
+                        onChange={(h) => setHidden(`social:${key}`, h)}
+                      />
+                    </div>
+                    <Input
+                      id={`social-${key}`}
+                      value={profile.social_links?.[key] ?? ""}
+                      onChange={(e) => updateSocialLink(key, e.target.value)}
+                      placeholder={placeholder}
+                    />
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            <div className="flex items-center gap-3">
+              <Button type="submit" disabled={saving}>
+                Save changes
               </Button>
             </div>
           </form>
-        </DialogContent>
-      </Dialog>
+
+          {/* Danger zone */}
+          <Card className="mt-8 border-2" style={{ borderColor: "var(--destructive)" }}>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-lg">
+                <Trash2 className="h-5 w-5" style={{ color: "var(--destructive)" }} />
+                Delete account
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-muted-foreground">
+                Permanently delete your account and all of your data, including your reservation history. This
+                cannot be undone.
+              </p>
+              <Button
+                type="button"
+                variant="destructive"
+                className="shrink-0"
+                onClick={() => {
+                  setDeletePassword("");
+                  setDeleteOpen(true);
+                }}
+              >
+                Delete account
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Dialog
+            open={deleteOpen}
+            onOpenChange={(open) => {
+              if (!deleting) setDeleteOpen(open);
+            }}
+          >
+            <DialogContent>
+              <h2 className="text-lg font-semibold">Delete your account?</h2>
+              <p className="mt-2 text-sm text-muted-foreground">
+                This permanently deletes your account, profile, and all reservation history. Enter your password
+                to confirm.
+              </p>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleDeleteAccount();
+                }}
+              >
+                <div className="mt-4 space-y-2">
+                  <Label htmlFor="delete-password">Password</Label>
+                  <PasswordInput
+                    id="delete-password"
+                    value={deletePassword}
+                    onChange={setDeletePassword}
+                    autoComplete="current-password"
+                  />
+                </div>
+                <div className="mt-6 flex justify-end gap-2">
+                  <Button type="button" variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="destructive" disabled={deleting || !deletePassword}>
+                    {deleting ? "Deleting…" : "Delete account"}
+                  </Button>
+                </div>
+              </form>
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
     </div>
   );
 }
