@@ -102,6 +102,18 @@ function extractErrorMessage(detail: unknown, fallback: string): string {
   return fallback;
 }
 
+// AuthContext registers a handler here (it can't be called directly from
+// this plain module - it needs React state/router access to log the user
+// out and navigate). Lets a 401 on ANY request - not just the ones a
+// screen already has an error handler wired up for - be recognized as
+// "this session just got invalidated" (e.g. logging in elsewhere killed
+// it) instead of surfacing as a raw, repeated "Not authenticated" toast
+// from whatever background poll happened to hit it first.
+let onUnauthorized: ((detail: string) => void) | null = null;
+export function setUnauthorizedHandler(handler: ((detail: string) => void) | null) {
+  onUnauthorized = handler;
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...options,
@@ -120,6 +132,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // Response body wasn't JSON - fall back to the status text above.
     }
+    if (response.status === 401) onUnauthorized?.(detail);
     const retryAfter = response.headers.get("Retry-After");
     throw new ApiError(response.status, detail, retryAfter ? Number(retryAfter) : undefined);
   }
@@ -143,6 +156,7 @@ async function postForm<T>(path: string, form: FormData): Promise<T> {
     } catch {
       // Response body wasn't JSON - fall back to the status text above.
     }
+    if (response.status === 401) onUnauthorized?.(detail);
     throw new ApiError(response.status, detail);
   }
   return response.json() as Promise<T>;

@@ -1,6 +1,8 @@
-import { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import * as api from "../api/client";
 import { User } from "../api/types";
+import { useToast } from "./ToastContext";
 
 interface AuthContextValue {
   user: User | null;
@@ -17,6 +19,32 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const navigate = useNavigate();
+  const { showError } = useToast();
+  // Guards against every in-flight poll that hits the same invalidated
+  // session firing its own redirect/toast - only the first one should act.
+  // Cleared again on the next successful login, so a later kick-out (a
+  // different device logging in again) still gets caught.
+  const sessionEndedRef = useRef(false);
+
+  useEffect(() => {
+    api.setUnauthorizedHandler((detail) => {
+      if (sessionEndedRef.current) return;
+      // A 401 here doesn't always mean "you got kicked out" - it's also
+      // the normal response to the initial getMe() check for a visitor
+      // who was never signed in. Only react when we actually had a
+      // signed-in user a moment ago.
+      if (user === null) return;
+      sessionEndedRef.current = true;
+      setUser(null);
+      // Surfaces the backend's own reason (e.g. "signed in from another
+      // device") - see deps.py::get_current_user - rather than a generic
+      // frontend guess at why the session ended.
+      showError(detail);
+      navigate("/");
+    });
+    return () => api.setUnauthorizedHandler(null);
+  }, [user, navigate, showError]);
 
   useEffect(() => {
     api
@@ -29,6 +57,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function login(username: string, password: string) {
     const result = await api.login(username, password);
     if (!result.require_2fa) {
+      sessionEndedRef.current = false;
       setUser(await api.getMe());
     }
     return { requires2FA: result.require_2fa };
@@ -37,11 +66,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function loginAsGuest() {
     // Never requires 2FA (see start_guest_session) - straight to signed in.
     await api.loginAsGuest();
+    sessionEndedRef.current = false;
     setUser(await api.getMe());
   }
 
   async function verify2FA(code: string) {
     const verifiedUser = await api.verify2FA(code);
+    sessionEndedRef.current = false;
     setUser(verifiedUser);
   }
 
