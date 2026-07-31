@@ -31,4 +31,16 @@ export const partners: Partner[] = [
     logoClassName: "h-14 w-auto",
   },
   // Add your institution's entry below this line. Do not remove the entries above.
+  {
+    name: "LabDiscoveryEngine",
+    url: "https://labdiscoveryengine.labsland.com/",
+    logo: "/labdiscoveryengine-logo.png",
+    logoClassName: "h-20 w-auto",
+  },
+  {
+    name: "LabsLand",
+    url: "https://labsland.com/en/",
+    logo: "/labsland-logo.png",
+    logoClassName: "h-20 w-auto",
+  },
 ];
