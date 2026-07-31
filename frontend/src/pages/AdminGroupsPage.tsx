@@ -10,6 +10,7 @@ import {
   Group,
   GroupDetail,
   Invitation,
+  JoinRequest,
   Lab,
   LabAccessPolicy,
   Quota,
@@ -43,6 +44,7 @@ export default function AdminGroupsPage() {
   // the board rather than about whichever group happens to be open.
   const [quotas, setQuotas] = useState<Quota[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [requests, setRequests] = useState<JoinRequest[]>([]);
   const [experiments, setExperiments] = useState<ExperimentAccess[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   // Which board's group picker is expanded. One at a time - four boards
@@ -64,9 +66,14 @@ export default function AdminGroupsPage() {
 
   async function refreshGroups() {
     try {
-      const [list, invites] = await Promise.all([api.getGroups(), api.getInvitations()]);
+      const [list, invites, pending] = await Promise.all([
+        api.getGroups(),
+        api.getInvitations(),
+        api.getJoinRequests(),
+      ]);
       setGroups(list);
       setInvitations(invites);
+      setRequests(pending);
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to load groups");
     }
@@ -207,6 +214,42 @@ export default function AdminGroupsPage() {
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Could not change that");
     }
+  }
+
+  async function handleDecision(request: JoinRequest, approve: boolean) {
+    // Only asked for on a refusal: an approval speaks for itself (they
+    // are simply in), while a "no" with no reason is the thing that
+    // generates the follow-up e-mail this feature was meant to avoid.
+    let note: string | null = null;
+    if (!approve) {
+      note = prompt(
+        `Turning down ${request.username}'s request to join "${request.group_name}".\n\n` +
+          `They will see this reason - "wrong term, ask again in April" saves an e-mail. ` +
+          `Leave it blank to say nothing.`,
+        "",
+      );
+      // prompt() returns null when cancelled, "" when submitted empty -
+      // only the former means "never mind".
+      if (note === null) return;
+    }
+    await run(
+      () =>
+        approve
+          ? api.approveJoinRequest(request.id, null)
+          : api.rejectJoinRequest(request.id, note || null),
+      approve
+        ? `${request.username} added to ${request.group_name}`
+        : `${request.username}'s request declined`,
+    );
+  }
+
+  async function handleOpenForRequests(group: GroupDetail, open: boolean) {
+    await run(
+      () => api.updateGroup(group.id, { is_open_for_requests: open }),
+      open
+        ? `"${group.name}" now accepts join requests`
+        : `"${group.name}" no longer accepts join requests`,
+    );
   }
 
   async function handleAccessPolicy(lab: Lab, policy: LabAccessPolicy) {
@@ -356,6 +399,180 @@ export default function AdminGroupsPage() {
         rather than one per term.
       </p>
 
+      {requests.length > 0 && (
+        <div className="mb-6 rounded-lg border-2 border-border bg-card p-4" style={{ borderColor: "var(--warning)" }}>
+          <h3 className="mb-1 text-sm font-semibold">
+            Join requests ({requests.length})
+          </h3>
+          <p className="mb-3 text-xs text-muted-foreground">
+            People asking to be let into a group. Approving also enrols them, so whatever that group
+            is granted below becomes theirs immediately.
+          </p>
+          <ul className="space-y-2 text-sm">
+            {requests.map((request) => (
+              <li
+                key={request.id}
+                className="flex flex-wrap items-start justify-between gap-2 border-b border-border/60 pb-2 last:border-0 last:pb-0"
+              >
+                <span className="min-w-0">
+                  <span className="font-medium">{request.username}</span>{" "}
+                  <span className="text-xs text-muted-foreground">{request.email}</span>
+                  <span className="text-muted-foreground"> → {request.group_name}</span>
+                  {request.message && (
+                    <span className="mt-0.5 block text-xs italic text-muted-foreground">
+                      "{request.message}"
+                    </span>
+                  )}
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    asked {formatMoment(request.created_at)}
+                  </span>
+                </span>
+                <span className="flex shrink-0 gap-2">
+                  <Button size="sm" onClick={() => handleDecision(request, true)}>
+                    Approve
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => handleDecision(request, false)}>
+                    Decline
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="mb-6 rounded-lg border border-border bg-card p-4">
+        <h3 className="mb-1 text-sm font-semibold">Board visibility</h3>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Every board starts open to anyone with an account, guests included. Restricting one hides it
+          from everybody except the groups you tick below - those are the same rows as the session
+          times further down, so a group with access always has a session length too.
+        </p>
+        <ul className="space-y-1 text-sm">
+          {labs.map((lab) => {
+            const restricted = lab.access_policy === "groups";
+            const admitted = groupsWithAccess(lab.id);
+            const names = admitted.map((quota) => quota.group_name).join(", ");
+            const open = accessEditorLabId === lab.id;
+            return (
+              <li key={lab.id} className="border-b border-border/60 py-2 last:border-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <span className="font-medium">{lab.name}</span>
+                    <Badge variant={restricted ? "warning" : "outline"} className="normal-case">
+                      {restricted ? "Selected groups only" : "Open to everyone"}
+                    </Badge>
+                  </span>
+                  <span className="flex shrink-0 gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setAccessEditorLabId(open ? null : lab.id)}
+                    >
+                      {open ? "Done" : `Choose groups (${admitted.length}/${groups.length})`}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleAccessPolicy(lab, restricted ? "open" : "groups")}
+                    >
+                      {restricted ? "Open to everyone" : "Restrict to groups"}
+                    </Button>
+                  </span>
+                </div>
+
+                {/* Who is actually in. Without this the toggle above is a
+                    rule with no visible consequence - the admin cannot
+                    tell from the badge alone whether restricting is safe
+                    or about to lock the whole installation out. */}
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {restricted ? (
+                    admitted.length ? (
+                      <>
+                        Only <span className="text-foreground">{names}</span> (and their subgroups) can
+                        see or book this.
+                      </>
+                    ) : (
+                      <span style={{ color: "var(--destructive)" }}>
+                        No group is ticked - only admins can use this board right now.
+                      </span>
+                    )
+                  ) : (
+                    <>
+                      Anyone with an account.
+                      {admitted.length
+                        ? ` ${names} would keep it if you restricted it.`
+                        : " No group is ticked yet, so restricting it now would lock everyone out."}
+                    </>
+                  )}
+                </p>
+
+                {open && (
+                  <div className="mt-2 rounded-md border border-border bg-muted/30 p-2">
+                    {groups.length ? (
+                      <>
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-medium">Groups allowed on {lab.name}</span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => handleSetAllAccess(lab, true)}
+                          >
+                            Select all
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => handleSetAllAccess(lab, false)}
+                          >
+                            Clear
+                          </Button>
+                        </div>
+                        <div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+                          {groups.map((group) => {
+                            const ticked = admitted.some((quota) => quota.group_id === group.id);
+                            return (
+                              <label
+                                key={group.id}
+                                className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted"
+                                style={{ paddingLeft: 6 + group.depth * 12 }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="cursor-pointer"
+                                  checked={ticked}
+                                  onChange={(e) => handleSetAccess(lab, group, e.target.checked)}
+                                />
+                                <span className="truncate">{group.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Unticking keeps the group's session time and priority for this board - it
+                          only suspends the access, so ticking it again restores the same numbers.
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        No groups exist yet - create one below first.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+          {!labs.length && <li className="text-muted-foreground">No boards in the catalogue yet.</li>}
+        </ul>
+      </div>
+
       <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
         <section className="space-y-4">
           <div className="rounded-lg border border-border bg-card p-4">
@@ -397,7 +614,10 @@ export default function AdminGroupsPage() {
                 style={{ paddingLeft: 12 + group.depth * 16 }}
               >
                 <span className="truncate">{group.name}</span>
-                <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                <span className="ml-2 flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  {group.pending_request_count > 0 && (
+                    <Badge variant="warning">{group.pending_request_count} waiting</Badge>
+                  )}
                   {group.total_member_count}
                 </span>
               </button>
@@ -410,17 +630,43 @@ export default function AdminGroupsPage() {
 
         {detail ? (
           <section className="space-y-4">
-            <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
+            <div className="flex flex-wrap items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
               <div>
-                <h3 className="text-base font-semibold">{detail.name}</h3>
+                <h3 className="flex items-center gap-2 text-base font-semibold">
+                  {detail.name}
+                  {detail.is_open_for_requests && (
+                    <Badge variant="secondary" className="normal-case">
+                      accepts join requests
+                    </Badge>
+                  )}
+                </h3>
                 <p className="text-sm text-muted-foreground">
                   {detail.member_count} member{detail.member_count === 1 ? "" : "s"} directly ·{" "}
                   {detail.total_member_count} including subgroups · created {formatMoment(detail.created_at)}
                 </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {detail.is_open_for_requests
+                    ? "Students see this under \"Course groups\" on their Profile page and can ask to join. Requests land at the top of this page - nobody gets in without your approval."
+                    : "Not listed anywhere. People get in only by being added here or through an invitation link. Turn on \"Accept join requests\" to let them find it and apply themselves."}
+                </p>
               </div>
-              <Button variant="outline" size="sm" onClick={() => handleDeleteGroup(detail)}>
-                Delete
-              </Button>
+              <div className="flex shrink-0 gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleOpenForRequests(detail, !detail.is_open_for_requests)}
+                >
+                  {detail.is_open_for_requests ? "Stop accepting requests" : "Accept join requests"}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => handleDeleteGroup(detail)}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
 
             <div className="grid gap-4 xl:grid-cols-2">

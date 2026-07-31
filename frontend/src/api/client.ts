@@ -50,6 +50,9 @@ import {
   CaptchaResponse,
   Experiment,
   ExperimentAccess,
+  JoinableGroup,
+  JoinRequest,
+  JoinRequestStatus,
   Lab,
   LabAccess,
   LabAccessPolicy,
@@ -530,11 +533,21 @@ export const deleteObjective = (id: number) => del<MessageResponse>(`/api/admin/
 
 export const getGroups = () => get<Group[]>("/api/admin/groups");
 export const getGroupDetail = (id: number) => get<GroupDetail>(`/api/admin/groups/${id}`);
-export const createGroup = (data: { name: string; description?: string | null; parent_id?: number | null }) =>
-  post<Group>("/api/admin/groups", data);
+export const createGroup = (data: {
+  name: string;
+  description?: string | null;
+  parent_id?: number | null;
+  is_open_for_requests?: boolean;
+}) => post<Group>("/api/admin/groups", data);
 export const updateGroup = (
   id: number,
-  data: Partial<{ name: string; description: string | null; parent_id: number | null; clear_parent: boolean }>,
+  data: Partial<{
+    name: string;
+    description: string | null;
+    parent_id: number | null;
+    clear_parent: boolean;
+    is_open_for_requests: boolean;
+  }>,
 ) => request<Group>(`/api/admin/groups/${id}`, { method: "PATCH", body: JSON.stringify(data) });
 export const deleteGroup = (id: number) => del<MessageResponse>(`/api/admin/groups/${id}`);
 
@@ -569,6 +582,27 @@ export const setUserExperiment = (
     method: "PUT",
     body: JSON.stringify({ enabled, reason: reason ?? null }),
   });
+
+// --- group join requests ---
+// The applicant's half needs no role: any logged-in account may browse
+// the groups that opted in and ask. The review half is instructor-gated
+// server-side (see backend routers/group_requests.py).
+
+export const getJoinableGroups = () => get<JoinableGroup[]>("/api/groups/open");
+export const getMyJoinRequests = () => get<JoinableGroup[]>("/api/groups/my-requests");
+export const applyToGroup = (groupId: number, message: string | null) =>
+  post<JoinableGroup>(`/api/groups/${groupId}/join-request`, { message });
+export const withdrawJoinRequest = (requestId: number) =>
+  del<MessageResponse>(`/api/groups/join-requests/${requestId}`);
+
+/** Defaults to pending server-side, which is the only state that needs
+ *  anyone to act; pass a status to look through decided ones. */
+export const getJoinRequests = (status: JoinRequestStatus = "pending") =>
+  get<JoinRequest[]>(`/api/group-requests?request_status=${status}`);
+export const approveJoinRequest = (requestId: number, note?: string | null) =>
+  post<JoinRequest>(`/api/group-requests/${requestId}/approve`, { note: note ?? null });
+export const rejectJoinRequest = (requestId: number, note?: string | null) =>
+  post<JoinRequest>(`/api/group-requests/${requestId}/reject`, { note: note ?? null });
 
 export const addGroupMembers = (id: number, data: { user_ids?: number[]; identifiers?: string[] }) =>
   post<AddMembersResult>(`/api/admin/groups/${id}/members`, data);

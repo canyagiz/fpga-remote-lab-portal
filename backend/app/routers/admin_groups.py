@@ -16,9 +16,11 @@ from app.database import get_db
 from app.deps import require_admin
 from app.models import (
     Group,
+    GroupJoinRequest,
     GroupLabPermission,
     Invitation,
     InvitationRedemption,
+    JoinRequestStatus,
     Lab,
     LabAccessPolicy,
     User,
@@ -83,6 +85,15 @@ def _counts(db: Session, table) -> dict[int, int]:
     return {gid: count for gid, count in rows}
 
 
+def _pending_counts(db: Session) -> dict[int, int]:
+    rows = db.execute(
+        select(GroupJoinRequest.group_id, func.count(GroupJoinRequest.id))
+        .where(GroupJoinRequest.status == JoinRequestStatus.pending)
+        .group_by(GroupJoinRequest.group_id)
+    ).all()
+    return {gid: count for gid, count in rows}
+
+
 def _to_group_out(
     group: Group,
     *,
@@ -90,6 +101,7 @@ def _to_group_out(
     instructor_counts: dict[int, int],
     depths: dict[int, int],
     subtree: dict[int, set[int]],
+    pending_counts: dict[int, int] | None = None,
 ) -> GroupOut:
     return GroupOut(
         id=group.id,
@@ -101,6 +113,8 @@ def _to_group_out(
         instructor_count=instructor_counts.get(group.id, 0),
         total_member_count=sum(member_counts.get(gid, 0) for gid in subtree.get(group.id, {group.id})),
         depth=depths.get(group.id, 0),
+        is_open_for_requests=group.is_open_for_requests,
+        pending_request_count=(pending_counts or {}).get(group.id, 0),
     )
 
 
@@ -157,6 +171,7 @@ def list_groups(db: Session = Depends(get_db)):
     subtree = {group.id: descendant_ids(db, {group.id}) for group in groups}
     member_counts = _counts(db, user_groups)
     instructor_counts = _counts(db, group_instructors)
+    pending_counts = _pending_counts(db)
     entries = [
         _to_group_out(
             group,
@@ -164,6 +179,7 @@ def list_groups(db: Session = Depends(get_db)):
             instructor_counts=instructor_counts,
             depths=depths,
             subtree=subtree,
+            pending_counts=pending_counts,
         )
         for group in groups
     ]
@@ -179,7 +195,10 @@ def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
         _get_group(db, payload.parent_id)
 
     group = Group(
-        name=payload.name.strip(), description=payload.description, parent_id=payload.parent_id
+        name=payload.name.strip(),
+        description=payload.description,
+        parent_id=payload.parent_id,
+        is_open_for_requests=payload.is_open_for_requests,
     )
     db.add(group)
     try:
@@ -196,6 +215,7 @@ def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
         instructor_counts={},
         depths=_depth_map(db),
         subtree={group.id: {group.id}},
+        pending_counts={},
     )
 
 
@@ -211,6 +231,7 @@ def group_detail(group_id: int, db: Session = Depends(get_db)):
         instructor_counts=instructor_counts,
         depths=depths,
         subtree={group.id: descendant_ids(db, {group.id})},
+        pending_counts=_pending_counts(db),
     )
     return GroupDetailOut(
         **base.model_dump(),
@@ -230,6 +251,8 @@ def update_group(group_id: int, payload: GroupUpdate, db: Session = Depends(get_
         group.name = payload.name.strip()
     if payload.description is not None:
         group.description = payload.description
+    if payload.is_open_for_requests is not None:
+        group.is_open_for_requests = payload.is_open_for_requests
 
     if payload.clear_parent:
         group.parent_id = None
@@ -263,6 +286,7 @@ def update_group(group_id: int, payload: GroupUpdate, db: Session = Depends(get_
         instructor_counts=_counts(db, group_instructors),
         depths=_depth_map(db),
         subtree={group.id: descendant_ids(db, {group.id})},
+        pending_counts=_pending_counts(db),
     )
 
 

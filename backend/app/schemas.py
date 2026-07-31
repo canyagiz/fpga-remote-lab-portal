@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.config import settings
 from app.models import (
+    JoinRequestStatus,
     LabAccessPolicy,
     LabStatus,
     ObjectiveMetric,
@@ -1078,6 +1079,7 @@ class GroupCreate(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     description: str | None = Field(default=None, max_length=2000)
     parent_id: int | None = None
+    is_open_for_requests: bool = False
 
 
 class GroupUpdate(BaseModel):
@@ -1089,6 +1091,7 @@ class GroupUpdate(BaseModel):
     # plain `int | None`. The extra flag carries it.
     parent_id: int | None = None
     clear_parent: bool = False
+    is_open_for_requests: bool | None = None
 
 
 class GroupMemberOut(BaseModel):
@@ -1111,6 +1114,10 @@ class GroupOut(BaseModel):
     # sits on the term-level children rather than the umbrella.
     total_member_count: int
     depth: int
+    is_open_for_requests: bool
+    # Only ever non-zero for an admin or the instructor of this group -
+    # it is the number the review inbox is worth opening for.
+    pending_request_count: int = 0
 
 
 class GroupDetailOut(GroupOut):
@@ -1281,6 +1288,52 @@ class BlockedExperimentOut(BaseModel):
     reason: str | None
     button_ids: list[str]
 
+
+class JoinableGroupOut(BaseModel):
+    """A group a user may ask to join, as they see it.
+
+    Deliberately thin: name, description, and where their own application
+    stands. No membership numbers, no instructor names, no parent chain -
+    this endpoint is readable by every account on the installation, so it
+    carries only what someone needs to decide which course to ask about.
+    """
+
+    id: int
+    name: str
+    description: str | None
+    is_member: bool
+    # None when they have never applied. Otherwise the state of their one
+    # application to this group.
+    request_status: JoinRequestStatus | None = None
+    request_id: int | None = None
+    decision_note: str | None = None
+
+
+class JoinRequestCreate(BaseModel):
+    message: str | None = Field(default=None, max_length=1000)
+
+
+class JoinRequestOut(BaseModel):
+    """One application, as its reviewer sees it."""
+
+    id: int
+    group_id: int
+    group_name: str
+    user_id: int
+    username: str
+    email: str
+    status: JoinRequestStatus
+    message: str | None
+    created_at: datetime
+    decided_at: datetime | None
+    decided_by_username: str | None
+    decision_note: str | None
+
+
+class JoinRequestDecision(BaseModel):
+    # Shown back to the applicant, so a refusal can say "wrong term, ask
+    # again in April" instead of leaving them to guess.
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class EffectiveQuotaOut(BaseModel):

@@ -814,6 +814,16 @@ class Group(Base):
     parent_id: Mapped[int | None] = mapped_column(
         ForeignKey("groups.id", ondelete="SET NULL"), nullable=True
     )
+    # Whether this group appears in the "ask to join" list every logged-in
+    # user can browse (see routers/group_requests.py). Off by default and
+    # deliberately opt-in: most groups here are administrative rather than
+    # advertised, and a list of every cohort on the installation is not
+    # something a fresh account should be handed. Turning it on says "it
+    # is fine for strangers to know this course exists and to ask" - it
+    # never lets anyone in by itself, since an instructor still approves.
+    is_open_for_requests: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     parent: Mapped["Group | None"] = relationship(
@@ -825,6 +835,61 @@ class Group(Base):
 
     __table_args__ = (
         Index("ix_groups_name_lower", func.lower(name), unique=True),
+    )
+
+
+class JoinRequestStatus(str, enum.Enum):
+    pending = "pending"
+    approved = "approved"
+    rejected = "rejected"
+
+
+class GroupJoinRequest(Base):
+    """Someone asking to be let into a group, and the answer.
+
+    The mirror image of Invitation: that one is the staff reaching out and
+    enrolling whoever opens the link, this is the student reaching in and
+    waiting to be let through. Both exist because neither covers the other
+    case - a link works when you know who to send it to before term
+    starts, and does nothing for the student who arrives late, finds the
+    board they need is restricted, and has no one to ask.
+
+    The row survives its decision rather than being deleted, so "did I
+    already apply, and what happened" has an answer for both sides. A
+    rejected applicant may apply again - the same row returns to pending,
+    which is what the unique constraint is for: without it a refusal could
+    be answered by a hundred fresh rows.
+    """
+
+    __tablename__ = "group_join_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[JoinRequestStatus] = mapped_column(
+        Enum(JoinRequestStatus), default=JoinRequestStatus.pending, index=True
+    )
+    # The applicant's own words - "I'm on Prof X's course but registered
+    # late". Optional, because requiring a justification to ask a question
+    # mostly produces empty ceremony, but it is the single most useful
+    # thing an approver has when the username tells them nothing.
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # SET NULL, not CASCADE: who decided is worth keeping as long as we
+    # can, but a decision must not vanish because the instructor who made
+    # it later left and had their account removed.
+    decided_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    group: Mapped["Group"] = relationship()
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+    decided_by: Mapped["User | None"] = relationship(foreign_keys=[decided_by_user_id])
+
+    __table_args__ = (
+        UniqueConstraint("group_id", "user_id", name="uq_group_join_request"),
     )
 
 

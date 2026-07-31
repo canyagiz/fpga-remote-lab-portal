@@ -24,6 +24,7 @@ from app.routers import (
     admin_stats,
     announcements,
     auth,
+    group_requests,
     hardware_proxy,
     instructor,
     inventory,
@@ -186,6 +187,11 @@ app.include_router(admin_objectives.router, prefix="/api")
 app.include_router(admin_settings.router, prefix="/api")
 app.include_router(announcements.router, prefix="/api")
 app.include_router(instructor.router, prefix="/api")
+# Two routers from one module, for two audiences: the applicant half is
+# open to any logged-in account, the review half is instructor-gated and
+# scoped to the groups they teach. See routers/group_requests.py.
+app.include_router(group_requests.router, prefix="/api")
+app.include_router(group_requests.review_router, prefix="/api")
 app.include_router(invitations.router, prefix="/api")
 app.include_router(profile.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")

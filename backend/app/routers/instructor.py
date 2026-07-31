@@ -22,6 +22,8 @@ from app.database import get_db
 from app.deps import require_instructor
 from app.models import (
     Group,
+    GroupJoinRequest,
+    JoinRequestStatus,
     ReservationAccessType,
     ReservationStatus,
     UploadedBitstream,
@@ -70,6 +72,17 @@ def my_groups(db: Session = Depends(get_db), user: User = Depends(require_instru
             .group_by(group_instructors.c.group_id)
         ).all()
     }
+    pending_counts = {
+        gid: count
+        for gid, count in db.execute(
+            select(GroupJoinRequest.group_id, func.count(GroupJoinRequest.id))
+            .where(
+                GroupJoinRequest.group_id.in_(scope),
+                GroupJoinRequest.status == JoinRequestStatus.pending,
+            )
+            .group_by(GroupJoinRequest.group_id)
+        ).all()
+    }
 
     return [
         GroupOut(
@@ -87,6 +100,8 @@ def my_groups(db: Session = Depends(get_db), user: User = Depends(require_instru
             # since the instructor may not be able to see the ancestors it
             # counts. Reported flat instead.
             depth=0,
+            is_open_for_requests=group.is_open_for_requests,
+            pending_request_count=pending_counts.get(group.id, 0),
         )
         for group in groups
     ]

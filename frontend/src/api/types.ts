@@ -554,6 +554,37 @@ export interface ExperimentAccess {
   inherited_from_group_id: number | null;
   inherited_from_group_name: string | null;
 }
+
+export type JoinRequestStatus = "pending" | "approved" | "rejected";
+
+/** A group as an applicant sees it - name, description, and where their
+ *  own application stands. No membership details: this list is readable
+ *  by every account. */
+export interface JoinableGroup {
+  id: number;
+  name: string;
+  description: string | null;
+  is_member: boolean;
+  request_status: JoinRequestStatus | null;
+  request_id: number | null;
+  // Only carried back on a refusal.
+  decision_note: string | null;
+}
+
+/** One application, as its reviewer sees it. */
+export interface JoinRequest {
+  id: number;
+  group_id: number;
+  group_name: string;
+  user_id: number;
+  username: string;
+  email: string;
+  status: JoinRequestStatus;
+  message: string | null;
+  created_at: string;
+  decided_at: string | null;
+  decided_by_username: string | null;
+  decision_note: string | null;
 }
 
 export interface GroupMember {
