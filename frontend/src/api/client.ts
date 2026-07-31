@@ -50,6 +50,7 @@ import {
   CaptchaResponse,
   Lab,
   LabAccess,
+  LabAccessPolicy,
   LoginResult,
   MessageResponse,
   MyStats,
@@ -217,6 +218,11 @@ export const updateLabDurations = (
       demo_session_duration_seconds: demoSeconds,
       lab_session_duration_seconds: labSeconds,
     }),
+  });
+export const updateLabAccessPolicy = (labId: number, access_policy: LabAccessPolicy) =>
+  request<Lab>(`/api/labs/${labId}/access-policy`, {
+    method: "PATCH",
+    body: JSON.stringify({ access_policy }),
   });
 export const accessLab = (id: number) => get<LabAccess>(`/api/labs/${id}/access`);
 
@@ -552,6 +558,7 @@ export const createQuota = (
     time_allowed_seconds: number;
     priority?: number;
     initialization_in_accounting?: boolean;
+    enabled?: boolean;
   },
 ) => post<Quota>(`/api/admin/groups/${groupId}/quotas`, data);
 export const updateQuota = (
@@ -560,6 +567,7 @@ export const updateQuota = (
     time_allowed_seconds: number;
     priority: number;
     initialization_in_accounting: boolean;
+    enabled: boolean;
   }>,
 ) => request<Quota>(`/api/admin/quotas/${id}`, { method: "PATCH", body: JSON.stringify(data) });
 export const deleteQuota = (id: number) => del<MessageResponse>(`/api/admin/quotas/${id}`);

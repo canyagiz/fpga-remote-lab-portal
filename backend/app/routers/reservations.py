@@ -20,6 +20,8 @@ from app.services.availability import (
 )
 from app.services.queue import renumber_queue
 from app.services import deployments
+from app.services import lab_access
+from app.services import quota as quota_service
 from app.services.weblab import close_weblab_session
 
 router = APIRouter(prefix="/reservations", tags=["reservations"])
@@ -119,6 +121,20 @@ def _require_demo_for_guest(user: User, access_type: ReservationAccessType) -> N
         )
 
 
+def _require_lab_access(db: Session, user: User, lab: Lab) -> None:
+    """Refuse a booking on a course-restricted board the caller is not on.
+
+    Both booking endpoints check this, not just the catalogue: the
+    catalogue is a rendering hint, while this is the only thing standing
+    between a POST with a guessed lab_id and a reservation on hardware
+    reserved for another course. See services/lab_access.py.
+    """
+    if not lab_access.can_use(db, user, lab):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=lab_access.denial_reason(lab)
+        )
+
+
 def _active_reservation_for_user(db: Session, user_id: int) -> Reservation | None:
     """The user's single in-progress session, if any, across ALL boards.
     Enforces one active session per person: they can hold several future
@@ -145,7 +161,7 @@ def list_my_reservations(db: Session = Depends(get_db), user: User = Depends(get
 
 
 @router.get("/calendar", response_model=list[CalendarEntryOut])
-def calendar(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def calendar(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Who has (or will have) each board, and when - symbolized by username
     only, never full profile details (see [[project_ct210_migration_plan]]
     for why: this is a shared schedule view, not a directory).
@@ -162,9 +178,17 @@ def calendar(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         )
     ).all()
 
+    # Same catalogue the caller can see, so a board restricted to a course
+    # they are not on does not surface here by the back door - this view
+    # carries the lab's name and who is holding it, which is precisely
+    # what the restriction was meant to keep quiet.
+    allowed = lab_access.allowed_lab_ids(db, user)
+
     entries = []
     for r in candidates:
-        window = _reservation_window(r)
+        if not lab_access.can_use(db, user, r.lab, allowed=allowed):
+            continue
+        window = _reservation_window(db, r)
         if window is None:
             # Immediate-queue waiter with no committed time - nothing to
             # place on a calendar; shows on the Dashboard queue view instead.
@@ -198,6 +222,7 @@ def make_reservation(
     lab = db.get(Lab, payload.lab_id)
     if lab is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+    _require_lab_access(db, user, lab)
 
     scheduled_at = datetime.combine(payload.reservation_date, payload.reservation_time)
     min_advance = timedelta(minutes=settings.min_reservation_advance_minutes)
@@ -281,6 +306,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
     lab = db.get(Lab, payload.lab_id)
     if lab is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+    _require_lab_access(db, user, lab)
 
     now = datetime.utcnow()
     window_end = now + quota_service.session_length(db, user, lab, payload.access_type)

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.config import settings
 from app.models import (
+    LabAccessPolicy,
     LabStatus,
     ObjectiveMetric,
     ReservationAccessType,
@@ -269,6 +270,11 @@ class LabOut(BaseModel):
     # default - see services/availability.py::session_length_for.
     demo_session_duration_seconds: int | None = None
     lab_session_duration_seconds: int | None = None
+    # "open" for every lab that has not been deliberately restricted to a
+    # set of courses - see models.LabAccessPolicy. Surfaced to the client
+    # so an admin can tell a restricted board from an open one at a
+    # glance; a student only ever receives labs they may use anyway.
+    access_policy: LabAccessPolicy = LabAccessPolicy.open
     # None for a lab with no deployment - which is every lab until an
     # admin binds one, so adding these changes nothing about the
     # catalogue as it stands today.
@@ -310,6 +316,18 @@ class LabDurationsUpdate(BaseModel):
 
     demo_session_duration_seconds: int = Field(ge=10, le=10800)
     lab_session_duration_seconds: int = Field(ge=10, le=10800)
+
+
+class LabAccessPolicyUpdate(BaseModel):
+    """Switch a board between "anyone logged in" and "enrolled courses only".
+
+    Deliberately its own endpoint rather than a field on LabPublishRequest:
+    publishing answers "should students be told this exists", while this
+    answers "which students may use it", and an admin restricting a board
+    mid-term must not have to restate its publication status to do it.
+    """
+
+    access_policy: LabAccessPolicy
 
 
 class LabAccessOut(BaseModel):
@@ -1181,12 +1199,17 @@ class QuotaCreate(BaseModel):
     time_allowed_seconds: int = Field(ge=30, le=86400)
     priority: int = Field(default=5, ge=0, le=100)
     initialization_in_accounting: bool = False
+    # Defaults to on, so creating a grant grants it - an admin adding a
+    # course to a restricted board expects that course to be able to use
+    # it, not to have to flip a second switch afterwards.
+    enabled: bool = True
 
 
 class QuotaUpdate(BaseModel):
     time_allowed_seconds: int | None = Field(default=None, ge=30, le=86400)
     priority: int | None = Field(default=None, ge=0, le=100)
     initialization_in_accounting: bool | None = None
+    enabled: bool | None = None
 
 
 class QuotaOut(BaseModel):
@@ -1198,6 +1221,14 @@ class QuotaOut(BaseModel):
     time_allowed_seconds: int
     priority: int
     initialization_in_accounting: bool
+    enabled: bool
+    # What the row actually does for this group depends on the lab it
+    # points at: on an `open` lab it is a quota and nothing more, on a
+    # `groups` lab it is also the thing letting them in. Sent along so
+    # the admin UI can say which, instead of leaving the reader to
+    # cross-reference the lab list themselves.
+    lab_access_policy: LabAccessPolicy
+
 
 
 class EffectiveQuotaOut(BaseModel):

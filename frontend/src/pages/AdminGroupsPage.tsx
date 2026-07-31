@@ -1,9 +1,18 @@
 import { FormEvent, useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import AdminNav from "../components/AdminNav";
 import * as api from "../api/client";
-import { AddMembersResult, Group, GroupDetail, Invitation, Lab } from "../api/types";
+import {
+  AddMembersResult,
+  Group,
+  GroupDetail,
+  Invitation,
+  Lab,
+  LabAccessPolicy,
+  Quota,
+} from "../api/types";
 import { useToast } from "../context/ToastContext";
 import { formatDuration } from "../components/Charts";
 
@@ -28,8 +37,16 @@ export default function AdminGroupsPage() {
 
   const [groups, setGroups] = useState<Group[]>([]);
   const [labs, setLabs] = useState<Lab[]>([]);
+  // Every grant on the installation, not just the selected group's - the
+  // board list above needs to name who is in, and that question is about
+  // the board rather than about whichever group happens to be open.
+  const [quotas, setQuotas] = useState<Quota[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  // Which board's group picker is expanded. One at a time - four boards
+  // times a dozen courses of permanently-visible checkboxes would bury
+  // the rest of the page.
+  const [accessEditorLabId, setAccessEditorLabId] = useState<number | null>(null);
   const [detail, setDetail] = useState<GroupDetail | null>(null);
 
   const [newGroupName, setNewGroupName] = useState("");
@@ -53,6 +70,24 @@ export default function AdminGroupsPage() {
     }
   }
 
+  async function refreshLabs() {
+    try {
+      const [labList, quotaList] = await Promise.all([api.getLabs(), api.getQuotas()]);
+      setLabs(labList);
+      setQuotas(quotaList);
+    } catch {
+      setLabs([]);
+      setQuotas([]);
+    }
+  }
+
+  /** The groups holding a live grant on this board - i.e. exactly who
+   *  keeps it once the board is restricted. Members of their subgroups
+   *  are in too, since a grant inherits downwards. */
+  function groupsWithAccess(labId: number): Quota[] {
+    return quotas.filter((quota) => quota.lab_id === labId && quota.enabled);
+  }
+
   async function refreshDetail(id: number) {
     try {
       setDetail(await api.getGroupDetail(id));
@@ -63,7 +98,7 @@ export default function AdminGroupsPage() {
 
   useEffect(() => {
     refreshGroups();
-    api.getLabs().then(setLabs).catch(() => setLabs([]));
+    refreshLabs();
   }, []);
 
   useEffect(() => {
@@ -75,7 +110,10 @@ export default function AdminGroupsPage() {
     try {
       await action();
       showSuccess(success);
-      await refreshGroups();
+      // Labs/quotas too: granting or removing a quota changes who the
+      // board list above says is allowed in, and a stale list there is
+      // the one that gets acted on by mistake.
+      await Promise.all([refreshGroups(), refreshLabs()]);
       if (selectedId !== null) await refreshDetail(selectedId);
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "That did not work");
@@ -136,6 +174,107 @@ export default function AdminGroupsPage() {
       await refreshDetail(detail.id);
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Could not assign those instructors");
+    }
+  }
+
+  async function handleAccessPolicy(lab: Lab, policy: LabAccessPolicy) {
+    if (policy === "groups") {
+      // The one genuinely destructive direction, so the dialog names the
+      // groups that survive it rather than describing the rule and
+      // leaving the admin to work out who that is - "only groups with a
+      // quota" is not an answer anyone can check at the moment of
+      // clicking.
+      const keeping = groupsWithAccess(lab.id);
+      const roster = keeping.length
+        ? `These groups keep it (their subgroups too):\n  · ${keeping
+            .map((quota) => quota.group_name)
+            .join("\n  · ")}`
+        : `NO group is ticked on this board, so restricting it now locks out everyone ` +
+          `except admins. Use "Choose groups" first.`;
+      if (
+        !confirm(
+          `Restrict "${lab.name}" to selected groups?\n\n` +
+            `Everyone else loses it immediately - users in no group, users in groups ` +
+            `that are not ticked, and guests. It also disappears from their ` +
+            `Boards page entirely.\n\n${roster}`,
+        )
+      )
+        return;
+    }
+    try {
+      await api.updateLabAccessPolicy(lab.id, policy);
+      showSuccess(
+        policy === "groups"
+          ? `${lab.name} is now restricted to the groups you selected`
+          : `${lab.name} is open to everyone again`,
+      );
+      await refreshLabs();
+      if (selectedId !== null) await refreshDetail(selectedId);
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Could not change that");
+    }
+  }
+
+  /** Tick or untick one group on one board.
+   *
+   *  Access and session length are the same row in the database, so
+   *  ticking a group that has never had one has to put a number in it. It
+   *  starts at whatever this board already gives everybody, which is what
+   *  makes this a pure access change - the group is let in without also
+   *  being quietly handed a different session length than they had
+   *  yesterday.
+   *
+   *  Unticking *suspends* the row rather than deleting it. Deleting would
+   *  throw away the minutes and priority someone set for that course, and
+   *  a checkbox that destroys data when you untick it is not a checkbox
+   *  anyone can experiment with - which is the whole point of having one.
+   */
+  async function apiSetAccess(lab: Lab, group: Group, grant: boolean): Promise<void> {
+    const existing = quotas.find(
+      (quota) => quota.lab_id === lab.id && quota.group_id === group.id,
+    );
+    if (grant) {
+      if (existing) {
+        if (!existing.enabled) await api.updateQuota(existing.id, { enabled: true });
+        return;
+      }
+      await api.createQuota(group.id, {
+        lab_id: lab.id,
+        time_allowed_seconds: lab.lab_session_duration_seconds ?? 300,
+        priority: 5,
+      });
+      return;
+    }
+    if (existing?.enabled) await api.updateQuota(existing.id, { enabled: false });
+  }
+
+  async function handleSetAccess(lab: Lab, group: Group, grant: boolean) {
+    await run(
+      () => apiSetAccess(lab, group, grant),
+      grant
+        ? `${group.name} can now use ${lab.name}`
+        : `${group.name} no longer has access to ${lab.name}`,
+    );
+  }
+
+  /** Every group at once. One refresh at the end rather than one per
+   *  group, so ticking twelve courses does not repaint the page twelve
+   *  times. */
+  async function handleSetAllAccess(lab: Lab, grant: boolean) {
+    try {
+      for (const group of groups) {
+        await apiSetAccess(lab, group, grant);
+      }
+      showSuccess(
+        grant
+          ? `Every group can now use ${lab.name}`
+          : `No group has access to ${lab.name} any more`,
+      );
+      await Promise.all([refreshGroups(), refreshLabs()]);
+      if (selectedId !== null) await refreshDetail(selectedId);
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "That did not work");
+      await refreshLabs();
     }
   }
 
@@ -274,9 +413,11 @@ export default function AdminGroupsPage() {
                         {member.username}
                         <span className="ml-1 text-xs text-muted-foreground">{member.email}</span>
                       </span>
-                      <button
+                      <Button
                         type="button"
-                        className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0 text-destructive hover:text-destructive"
                         onClick={() =>
                           run(
                             () => api.removeGroupMember(detail.id, member.user_id),
@@ -284,8 +425,8 @@ export default function AdminGroupsPage() {
                           )
                         }
                       >
-                        remove
-                      </button>
+                        Remove
+                      </Button>
                     </li>
                   ))}
                   {!detail.members.length && (
@@ -315,9 +456,11 @@ export default function AdminGroupsPage() {
                   {detail.instructors.map((instructor) => (
                     <li key={instructor.user_id} className="flex items-center justify-between gap-2">
                       <span className="truncate">{instructor.username}</span>
-                      <button
+                      <Button
                         type="button"
-                        className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
                         onClick={() =>
                           run(
                             () => api.removeGroupInstructor(detail.id, instructor.user_id),
@@ -325,8 +468,8 @@ export default function AdminGroupsPage() {
                           )
                         }
                       >
-                        unassign
-                      </button>
+                        Unassign
+                      </Button>
                     </li>
                   ))}
                   {!detail.instructors.length && (
@@ -337,11 +480,11 @@ export default function AdminGroupsPage() {
             </div>
 
             <div className="rounded-lg border border-border bg-card p-4">
-              <h4 className="mb-1 text-sm font-semibold">Board quotas</h4>
+              <h4 className="mb-1 text-sm font-semibold">Session time &amp; queue priority</h4>
               <p className="mb-3 text-xs text-muted-foreground">
-                How long this group's members get on a board, and who wins the queue. Without a quota
-                everyone gets the global default. Where several apply, the most generous one wins - being
-                added to a second course must never shorten someone's sessions.
+                How long this group's members get on a board, and who's served first. No quota means the
+                global default applies. If a board above is restricted, adding a quota here is also what
+                lets this group in at all.
               </p>
 
               <form onSubmit={handleCreateQuota} className="mb-3 flex flex-wrap items-end gap-2">
@@ -396,33 +539,69 @@ export default function AdminGroupsPage() {
                 </Button>
               </form>
               <p className="mb-3 text-xs text-muted-foreground">
-                Lower priority number goes first. "Bill setup time" counts the seconds spent programming
-                the FPGA over JTAG against the user's own time - worth turning on only where the board is
-                contended enough that holding it is the real cost.
+                Lower priority number goes first. If a member is in more than one group with a quota on
+                this board, the most generous one wins. "Bill setup time" charges the seconds spent
+                programming the FPGA against the user's own time - only worth it where the board is
+                contended enough that setup time is a real cost.
               </p>
 
               <ul className="space-y-1 text-sm">
-                {detail.quotas.map((quota) => (
-                  <li key={quota.id} className="flex items-center justify-between gap-2">
-                    <span>
-                      <span className="font-medium">{quota.lab_name}</span>{" "}
-                      <span className="text-muted-foreground">
-                        {formatDuration(quota.time_allowed_seconds)} · priority {quota.priority}
-                        {quota.initialization_in_accounting ? " · setup billed" : ""}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
-                      onClick={() => run(() => api.deleteQuota(quota.id), "Quota removed")}
+                {detail.quotas.map((quota) => {
+                  const grantsAccess = quota.lab_access_policy === "groups";
+                  return (
+                    <li
+                      key={quota.id}
+                      className="flex flex-wrap items-center justify-between gap-2"
+                      style={{ opacity: quota.enabled ? 1 : 0.55 }}
                     >
-                      remove
-                    </button>
-                  </li>
-                ))}
+                      <span>
+                        <span className="font-medium">{quota.lab_name}</span>{" "}
+                        <span className="text-muted-foreground">
+                          {formatDuration(quota.time_allowed_seconds)} · priority {quota.priority}
+                          {quota.initialization_in_accounting ? " · setup billed" : ""}
+                        </span>{" "}
+                        {grantsAccess && (
+                          <Badge
+                            variant={quota.enabled ? "success" : "outline"}
+                            className="ml-1 normal-case"
+                          >
+                            {quota.enabled ? "grants access" : "access suspended"}
+                          </Badge>
+                        )}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            run(
+                              () => api.updateQuota(quota.id, { enabled: !quota.enabled }),
+                              quota.enabled
+                                ? `${quota.lab_name} suspended for this group`
+                                : `${quota.lab_name} re-enabled for this group`,
+                            )
+                          }
+                        >
+                          {quota.enabled ? "Suspend" : "Enable"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => run(() => api.deleteQuota(quota.id), "Quota removed")}
+                        >
+                          Remove
+                        </Button>
+                      </span>
+                    </li>
+                  );
+                })}
                 {!detail.quotas.length && (
                   <li className="text-muted-foreground">
-                    No quota - the global default applies to this group.
+                    No quota - the global default applies to this group, and it cannot use any board
+                    that has been restricted to selected groups.
                   </li>
                 )}
               </ul>
@@ -465,32 +644,36 @@ export default function AdminGroupsPage() {
                   <li key={invite.id} className="rounded border border-border p-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <code className="min-w-0 flex-1 truncate text-xs">{invite.url}</code>
-                      <button
+                      <Button
                         type="button"
-                        className="text-xs text-primary hover:underline"
+                        variant="outline"
+                        size="sm"
                         onClick={() => {
                           navigator.clipboard?.writeText(invite.url);
                           showSuccess("Link copied");
                         }}
                       >
-                        copy
-                      </button>
+                        Copy
+                      </Button>
                       {invite.is_active && (
-                        <button
+                        <Button
                           type="button"
-                          className="text-xs text-muted-foreground hover:text-foreground"
+                          variant="outline"
+                          size="sm"
                           onClick={() => run(() => api.disableInvitation(invite.id), "Invitation disabled")}
                         >
-                          disable
-                        </button>
+                          Disable
+                        </Button>
                       )}
-                      <button
+                      <Button
                         type="button"
-                        className="text-xs text-muted-foreground hover:text-foreground"
+                        variant="outline"
+                        size="sm"
+                        className="text-destructive hover:text-destructive"
                         onClick={() => run(() => api.deleteInvitation(invite.id), "Invitation revoked")}
                       >
-                        delete
-                      </button>
+                        Delete
+                      </Button>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {invite.is_usable ? "active" : "not usable"} · used {invite.uses_count}

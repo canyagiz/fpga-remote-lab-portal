@@ -57,6 +57,12 @@ def resolve(db: Session, user: User, lab: Lab, access_type: ReservationAccessTyp
             select(GroupLabPermission).where(
                 GroupLabPermission.lab_id == lab.id,
                 GroupLabPermission.group_id.in_(group_ids),
+                # A suspended grant is not a grant: it must not keep
+                # handing out its session length after an admin switched
+                # it off, which would leave the row half in force and the
+                # toggle meaning different things on an open lab than on
+                # a restricted one.
+                GroupLabPermission.enabled.is_(True),
             )
         ).all()
         if rows:

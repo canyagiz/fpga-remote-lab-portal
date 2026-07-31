@@ -41,6 +41,10 @@ export interface LoginResult {
 
 export type LabStatus = "available" | "occupied";
 
+/** Whether a board is usable by anyone logged in, or only by the courses
+ *  that were granted it. See backend services/lab_access.py. */
+export type LabAccessPolicy = "open" | "groups";
+
 export interface Lab {
   id: number;
   name: string;
@@ -57,6 +61,10 @@ export interface Lab {
   // global default (Fleet page's per-lab duration editor sets these).
   demo_session_duration_seconds: number | null;
   lab_session_duration_seconds: number | null;
+  // "open" unless an admin has restricted this board to enrolled courses.
+  // Students only ever receive labs they may use, so this is really only
+  // of interest to the admin views.
+  access_policy: LabAccessPolicy;
   // null for a lab with no deployment, which is every lab until an
   // admin binds one.
   deployment_status: string | null;
@@ -536,6 +544,12 @@ export interface Quota {
   time_allowed_seconds: number;
   priority: number;
   initialization_in_accounting: boolean;
+  // Suspends the row without discarding the numbers next to it. On a
+  // course-restricted board this is also what lets the group in at all.
+  enabled: boolean;
+  // The policy of the lab this row points at, so the UI can say whether
+  // the row is a quota only or a quota plus an access grant.
+  lab_access_policy: LabAccessPolicy;
 }
 
 export interface GroupDetail extends Group {

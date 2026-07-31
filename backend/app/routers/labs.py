@@ -10,6 +10,7 @@ from app.deps import get_current_user, require_admin
 from app.models import Lab, Reservation, ReservationAccessType, ReservationStatus, User, UserRole
 from app.schemas import (
     LabAccessOut,
+    LabAccessPolicyUpdate,
     LabCreate,
     LabDurationsUpdate,
     LabOut,
@@ -18,6 +19,7 @@ from app.schemas import (
 )
 from app.services.availability import next_available_at
 from app.services import deployments
+from app.services import lab_access
 from app.services import objectives as objectives_service
 from app.services import quota as quota_service
 from app.services.weblab import WeblabSessionError, start_weblab_session
@@ -25,12 +27,17 @@ from app.services.weblab import WeblabSessionError, start_weblab_session
 router = APIRouter(prefix="/labs", tags=["labs"])
 
 
-def _to_out(db: Session, lab: Lab, queue_count: int) -> LabOut:
+def _to_out(db: Session, lab: Lab, queue_count: int, viewer: User | None = None) -> LabOut:
     # This is a generic, mode-agnostic display (the Boards card isn't
     # asking about Demo or Lab specifically yet) - Lab's longer duration is
     # used deliberately as the conservative case, since a time reported
     # free for a Lab session is then also free for a shorter Demo one.
-    available_at = next_available_at(db, lab.id, ReservationAccessType.lab)
+    #
+    # `viewer` is passed on the catalogue read, where the answer is "when
+    # can *you* start": a group quota changes how much contiguous free
+    # time they need. The admin write endpoints below leave it out - the
+    # board they just edited has no particular person waiting on it.
+    available_at = next_available_at(db, lab, ReservationAccessType.lab, user=viewer)
     # None for a lab with no deployment, which is every lab until an
     # admin binds one - see services/deployments.py.
     resolved = deployments.resolve(db, lab)
@@ -48,6 +55,7 @@ def _to_out(db: Session, lab: Lab, queue_count: int) -> LabOut:
         guide_url=lab.guide_url,
         demo_session_duration_seconds=lab.demo_session_duration_seconds,
         lab_session_duration_seconds=lab.lab_session_duration_seconds,
+        access_policy=lab.access_policy,
         deployment_status=resolved.status if resolved else None,
         unavailable_reason=resolved.reason if resolved else None,
     )
@@ -67,7 +75,7 @@ def list_labs(db: Session = Depends(get_db), user: User = Depends(get_current_us
         .order_by(Lab.id)
     ).all()
 
-    entries = [_to_out(db, lab, queue_count or 0) for lab, queue_count in rows]
+    entries = [_to_out(db, lab, queue_count or 0, viewer=user) for lab, queue_count in rows]
 
     # A deployed lab whose hardware is not currently fit to serve is
     # withdrawn from the catalogue rather than left bookable - today that
@@ -81,7 +89,19 @@ def list_labs(db: Session = Depends(get_db), user: User = Depends(get_current_us
     # from data that already leaked the lab's name/description/image.
     if user.role is UserRole.admin:
         return entries
-    return [e for e in entries if e.is_public and e.deployment_status != "unavailable"]
+    # One query for the whole catalogue rather than one per lab - see
+    # services/lab_access.py. A group-restricted lab the caller has no
+    # grant for is dropped entirely, exactly as an unpublished one is:
+    # a course they are not on should not advertise itself to them.
+    allowed = lab_access.allowed_lab_ids(db, user)
+    labs_by_id = {lab.id: lab for lab, _ in rows}
+    return [
+        e
+        for e in entries
+        if e.is_public
+        and e.deployment_status != "unavailable"
+        and lab_access.can_use(db, user, labs_by_id[e.id], allowed=allowed)
+    ]
 
 
 @router.post("", response_model=LabOut, status_code=201)
@@ -118,6 +138,36 @@ def publish_lab(
     if lab is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab not found")
     lab.is_public = payload.is_public
+    db.commit()
+
+    queue_count = db.scalar(
+        select(func.count(Reservation.id)).where(
+            Reservation.lab_id == lab_id, Reservation.status == ReservationStatus.pending
+        )
+    )
+    return _to_out(db, lab, queue_count or 0)
+
+
+@router.patch("/{lab_id}/access-policy", response_model=LabOut)
+def update_lab_access_policy(
+    lab_id: int,
+    payload: LabAccessPolicyUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """Restrict a board to enrolled courses, or open it to everyone.
+
+    Switching to `groups` takes effect on the next catalogue load and the
+    next booking - it deliberately does not cancel reservations already
+    made. Someone mid-session keeps the board until their time runs out,
+    which is the humane behaviour and also the safe one: revoking
+    hardware out from under a running JTAG programming run is how you
+    leave an FPGA in a half-configured state.
+    """
+    lab = db.get(Lab, lab_id)
+    if lab is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab not found")
+    lab.access_policy = payload.access_policy
     db.commit()
 
     queue_count = db.scalar(
@@ -166,6 +216,15 @@ def access_lab(
     lab = db.get(Lab, lab_id)
     if lab is None or lab.backend_url is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lab not found")
+
+    # Checked before the reservation, not after: a restriction added while
+    # someone held a booking has to take effect on their next entry, and a
+    # reservation made before the lab was restricted must not act as a
+    # standing key to it.
+    if not lab_access.can_use(db, user, lab):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=lab_access.denial_reason(lab)
+        )
 
     # Enforced here as well as in the listing: hiding a lab from the
     # catalogue is not access control, and a user holding a reservation

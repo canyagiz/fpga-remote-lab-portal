@@ -48,6 +48,25 @@ class ReservationStatus(str, enum.Enum):
     expired = "expired"
 
 
+class LabAccessPolicy(str, enum.Enum):
+    """Who is allowed to book a board at all.
+
+    Separate from `is_public`, which only decides whether a lab appears in
+    the catalogue. Hiding something is not restricting it - a hidden lab is
+    still bookable by anyone who knows its id, which is exactly the hole
+    routers/labs.py::access_lab already warns about.
+
+    `open` reproduces the behaviour every lab had before this column
+    existed and stays the default, so nothing changes for an installation
+    that never touches it. `groups` is the deliberate opt-in: from then on
+    the board is reachable only through a GroupLabPermission row, and
+    membership of a course is what unlocks it.
+    """
+
+    open = "open"
+    groups = "groups"
+
+
 class ReservationAccessType(str, enum.Enum):
     # Which experience the same physical board is served in. "demo" is the
     # button-driven walkthrough over pre-built bitstreams; "lab" hands the
@@ -194,6 +213,14 @@ class Lab(Base):
     keywords: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     features: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     is_public: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Whether membership of a course is required to use this board at all -
+    # see LabAccessPolicy and services/lab_access.py. server_default pins
+    # every existing row to "open" at migration time rather than leaving
+    # the answer to whichever process happens to write the row next, so a
+    # deployment that upgrades mid-term does not lock its students out.
+    access_policy: Mapped[LabAccessPolicy] = mapped_column(
+        Enum(LabAccessPolicy), default=LabAccessPolicy.open, server_default="open"
+    )
     # Self-hosted prerequisite/orientation reading (frontend/public/guides/) -
     # not a link to an external site. None means this lab has no guide yet.
     guide_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -996,6 +1023,14 @@ class GroupLabPermission(Base):
     answer a question a single global session length cannot:
     how long, who wins when two people want the same board, and whether
     the board's own setup time is billed to the student.
+
+    It is also the grant itself, exactly as the old permission was: on a
+    lab whose access_policy is `groups`, having a row here is what lets a
+    cohort in (see services/lab_access.py). Keeping the grant and the
+    quota as one row rather than two tables is what makes "this course
+    gets the Cyclone for 4 minutes" a single thing an admin creates,
+    reads and revokes - two tables would allow the state nobody wants,
+    where a group is allowed on a board with no answer for how long.
     """
 
     __tablename__ = "group_lab_permissions"
@@ -1003,6 +1038,12 @@ class GroupLabPermission(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
     lab_id: Mapped[int] = mapped_column(ForeignKey("labs.id", ondelete="CASCADE"), index=True)
+    # Suspends the grant without discarding the numbers next to it - the
+    # same reasoning as Invitation.is_active and LabObjective.enabled.
+    # Turning a course off between terms and back on in September must not
+    # cost the admin the quota they tuned, and deleting the row is the only
+    # other way to say "not right now".
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     time_allowed_seconds: Mapped[int] = mapped_column(Integer)
     # Lower number wins, matching the convention the old system used (and
     # UNIX nice values): "priority 1" reading as first is what people

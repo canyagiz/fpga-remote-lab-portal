@@ -20,6 +20,7 @@ from app.models import (
     Invitation,
     InvitationRedemption,
     Lab,
+    LabAccessPolicy,
     User,
     UserRole,
     group_instructors,
@@ -107,7 +108,12 @@ def _member_out(user: User) -> GroupMemberOut:
     return GroupMemberOut(user_id=user.id, username=user.username, email=user.email, role=user.role)
 
 
-def _quota_out(permission: GroupLabPermission, group_name: str, lab_name: str) -> QuotaOut:
+def _quota_out(
+    permission: GroupLabPermission,
+    group_name: str,
+    lab_name: str,
+    lab_access_policy: LabAccessPolicy,
+) -> QuotaOut:
     return QuotaOut(
         id=permission.id,
         group_id=permission.group_id,
@@ -117,17 +123,22 @@ def _quota_out(permission: GroupLabPermission, group_name: str, lab_name: str) -
         time_allowed_seconds=permission.time_allowed_seconds,
         priority=permission.priority,
         initialization_in_accounting=permission.initialization_in_accounting,
+        enabled=permission.enabled,
+        lab_access_policy=lab_access_policy,
     )
 
 
 def _quotas_for_group(db: Session, group: Group) -> list[QuotaOut]:
     rows = db.execute(
-        select(GroupLabPermission, Lab.name)
+        select(GroupLabPermission, Lab.name, Lab.access_policy)
         .join(Lab, Lab.id == GroupLabPermission.lab_id)
         .where(GroupLabPermission.group_id == group.id)
         .order_by(Lab.name)
     ).all()
-    return [_quota_out(permission, group.name, lab_name) for permission, lab_name in rows]
+    return [
+        _quota_out(permission, group.name, lab_name, policy)
+        for permission, lab_name, policy in rows
+    ]
 
 
 # ---- Groups -----------------------------------------------------------
@@ -404,12 +415,15 @@ def remove_instructor(group_id: int, user_id: int, db: Session = Depends(get_db)
 @router.get("/quotas", response_model=list[QuotaOut])
 def list_quotas(db: Session = Depends(get_db)):
     rows = db.execute(
-        select(GroupLabPermission, Group.name, Lab.name)
+        select(GroupLabPermission, Group.name, Lab.name, Lab.access_policy)
         .join(Group, Group.id == GroupLabPermission.group_id)
         .join(Lab, Lab.id == GroupLabPermission.lab_id)
         .order_by(Group.name, Lab.name)
     ).all()
-    return [_quota_out(permission, group_name, lab_name) for permission, group_name, lab_name in rows]
+    return [
+        _quota_out(permission, group_name, lab_name, policy)
+        for permission, group_name, lab_name, policy in rows
+    ]
 
 
 @router.post("/groups/{group_id}/quotas", response_model=QuotaOut, status_code=201)
@@ -425,6 +439,7 @@ def create_quota(group_id: int, payload: QuotaCreate, db: Session = Depends(get_
         time_allowed_seconds=payload.time_allowed_seconds,
         priority=payload.priority,
         initialization_in_accounting=payload.initialization_in_accounting,
+        enabled=payload.enabled,
     )
     db.add(permission)
     try:
@@ -436,7 +451,7 @@ def create_quota(group_id: int, payload: QuotaCreate, db: Session = Depends(get_
             detail="This group already has a quota for that lab - edit it instead",
         )
     db.refresh(permission)
-    return _quota_out(permission, group.name, lab.name)
+    return _quota_out(permission, group.name, lab.name, lab.access_policy)
 
 
 @router.patch("/quotas/{quota_id}", response_model=QuotaOut)
@@ -451,10 +466,14 @@ def update_quota(quota_id: int, payload: QuotaUpdate, db: Session = Depends(get_
         permission.priority = payload.priority
     if payload.initialization_in_accounting is not None:
         permission.initialization_in_accounting = payload.initialization_in_accounting
+    if payload.enabled is not None:
+        permission.enabled = payload.enabled
 
     db.commit()
     db.refresh(permission)
-    return _quota_out(permission, permission.group.name, permission.lab.name)
+    return _quota_out(
+        permission, permission.group.name, permission.lab.name, permission.lab.access_policy
+    )
 
 
 @router.delete("/quotas/{quota_id}", response_model=MessageOut)
@@ -462,9 +481,21 @@ def delete_quota(quota_id: int, db: Session = Depends(get_db)):
     permission = db.get(GroupLabPermission, quota_id)
     if permission is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quota not found")
+    # Worth spelling out, because deleting this row means two different
+    # things depending on the lab: on an open board the group falls back
+    # to the global session length, on a restricted one it loses access
+    # outright. Admins have asked "where did my students go" for less.
+    restricted = permission.lab.access_policy is LabAccessPolicy.groups
     db.delete(permission)
     db.commit()
-    return MessageOut(success=True, message="Quota removed - the global default applies again")
+    return MessageOut(
+        success=True,
+        message=(
+            "Quota removed - this group can no longer use that lab"
+            if restricted
+            else "Quota removed - the global default applies again"
+        ),
+    )
 
 
 # ---- Invitations ------------------------------------------------------
