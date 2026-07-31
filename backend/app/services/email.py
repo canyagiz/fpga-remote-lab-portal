@@ -32,10 +32,17 @@ def _deliver(cfg: EffectiveEmailConfig, to_email: str, subject: str, text_body: 
     message.attach(MIMEText(html_body, "html"))
 
     try:
+        # timeout is not optional here: these calls run inside a request
+        # that a person is waiting on, and smtplib's default is to block
+        # forever. It covers the connect and every later exchange, since
+        # smtplib keeps it on the socket it hands to starttls/login/
+        # sendmail. Note the ceiling is per resolved address, not per
+        # call - a host with several A records is retried against each in
+        # turn, so keep this well under nginx's 60s proxy_read_timeout.
         if cfg.smtp_mode == "ssl":
-            server = smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port)
+            server = smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port, timeout=settings.smtp_timeout_seconds)
         else:
-            server = smtplib.SMTP(cfg.smtp_host, cfg.smtp_port)
+            server = smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=settings.smtp_timeout_seconds)
             if cfg.smtp_mode == "starttls":
                 server.starttls()
 

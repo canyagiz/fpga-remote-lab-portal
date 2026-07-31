@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     smtp_mode: str = "ssl"
     smtp_username: str = ""
     smtp_password: str = ""
+    # Applied to every socket operation against the SMTP host. Without it
+    # smtplib blocks indefinitely, and a firewall that DROPs (rather than
+    # rejects) traffic to the mail server turns that into the kernel's own
+    # SYN-retry budget - about two minutes per resolved address, so nearly
+    # seven for a host with three A records. Registration sends its
+    # verification email inline, so that time was spent holding the HTTP
+    # request open until nginx gave up on it with a 504.
+    smtp_timeout_seconds: int = 10
     mail_from_email: str = "noreply@h-brs.de"
     mail_from_name: str = "FPGA Remote Lab"
 

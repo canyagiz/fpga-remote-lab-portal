@@ -44,6 +44,22 @@ def _format_wait_text(wait_seconds: int) -> str:
     return f"{minutes}:{seconds:02d}"
 
 
+def _code_sent_message(sent: bool, email: str) -> str:
+    """What to put in front of someone who is now looking at a code entry
+    box. Delivery failing does not undo anything that came before it - the
+    account and the code both exist either way, only the email doesn't -
+    so saying so beats sending them to check an inbox nothing is going to
+    arrive in. Every real failure here is already logged with its
+    traceback by services/email.py::_deliver.
+    """
+    if sent:
+        return f"A verification code has been sent to {mask_email(email)}"
+    return (
+        f"Your account is ready, but we couldn't email the code to {mask_email(email)} just now. "
+        "Try 'Resend code' in a moment, or ask an administrator to check the mail settings."
+    )
+
+
 def _two_factor_cooldown_remaining(db: Session, user_id: int) -> int:
     """Seconds until another 2FA code may be sent to this user, or 0 if
     none is currently pending. Single source of truth for the cooldown -
@@ -265,13 +281,13 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     expires_at = datetime.utcnow() + timedelta(seconds=settings.two_factor_code_ttl_seconds)
     db.add(TwoFactorCode(user_id=user.id, code=code, expires_at=expires_at))
     db.commit()
-    send_two_factor_code(db, user.email, user.username, code)
+    sent = send_two_factor_code(db, user.email, user.username, code)
 
     request.session["pending_2fa_user_id"] = user.id
     return LoginResult(
         success=True,
         require_2fa=True,
-        message=f"A verification code has been sent to {mask_email(user.email)}",
+        message=_code_sent_message(sent, user.email),
     )
 
 
@@ -443,12 +459,12 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         db.add(TwoFactorCode(user_id=user.id, code=code, expires_at=expires_at))
         db.commit()
 
-        send_two_factor_code(db, user.email, user.username, code)
+        sent = send_two_factor_code(db, user.email, user.username, code)
 
         return LoginResult(
             success=True,
             require_2fa=True,
-            message=f"A verification code has been sent to {mask_email(user.email)}",
+            message=_code_sent_message(sent, user.email),
         )
 
     # Overwriting this column invalidates any other browser/device already

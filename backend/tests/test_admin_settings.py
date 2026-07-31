@@ -168,3 +168,32 @@ def test_test_email_endpoint_success_emails_the_requesting_admin(client):
     assert resp.status_code == 200, resp.text
     assert "root@example.com" in resp.json()["message"]
     assert mock_send.call_args.args[1] == "root@example.com"
+
+
+def test_smtp_connections_always_carry_a_timeout(client):
+    """smtplib's default is to block forever, and the send happens inline
+    inside a request someone is waiting on. A firewall that DROPs traffic
+    to the mail server (rather than rejecting it) turns "forever" into the
+    kernel's SYN-retry budget - minutes per resolved address, long past
+    nginx's 60s proxy_read_timeout, which the caller then sees as a bare
+    504 instead of an answer.
+    """
+    from app.config import settings
+
+    register(client, "root", "root@example.com")
+    login(client, "root")
+
+    client.put(
+        "/api/admin/settings/email",
+        json={"smtp_host": "smtp.example.com", "smtp_port": 587, "smtp_mode": "starttls"},
+    )
+    with patch("app.services.email.smtplib.SMTP") as mock_smtp:
+        assert client.post("/api/admin/settings/email/test").status_code == 200
+    assert mock_smtp.call_args.kwargs["timeout"] == settings.smtp_timeout_seconds
+
+    # Implicit TLS reaches a different smtplib constructor - it needs the
+    # same guard, and used to be just as capable of hanging.
+    client.put("/api/admin/settings/email", json={"smtp_port": 465, "smtp_mode": "ssl"})
+    with patch("app.services.email.smtplib.SMTP_SSL") as mock_smtp_ssl:
+        assert client.post("/api/admin/settings/email/test").status_code == 200
+    assert mock_smtp_ssl.call_args.kwargs["timeout"] == settings.smtp_timeout_seconds

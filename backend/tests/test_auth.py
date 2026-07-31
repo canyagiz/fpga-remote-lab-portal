@@ -1,4 +1,5 @@
 import re
+from unittest.mock import patch
 
 from tests.helpers import captcha_target_x, login, make_admin, register
 
@@ -460,3 +461,45 @@ def test_guest_session_rate_limit_reports_how_long_to_wait(client):
     assert response.status_code == 429
     assert re.search(r"\d+:\d{2}", response.json()["detail"])
     assert int(response.headers["Retry-After"]) > 0
+
+
+def test_register_says_so_when_the_verification_email_cannot_be_sent(client):
+    """The account and its code are both committed before delivery is even
+    attempted, so a failed send leaves a perfectly usable account behind.
+    Sending that person off to check an inbox nothing is going to arrive
+    in is the one answer that helps nobody.
+    """
+    csrf = client.get("/api/auth/csrf-token").json()["token"]
+    client.get("/api/auth/captcha")
+    answer = captcha_target_x(client)
+
+    with patch("app.routers.auth.send_two_factor_code", return_value=False):
+        response = client.post(
+            "/api/auth/register",
+            json={
+                "username": "carol",
+                "email": "carol@example.com",
+                "password": "Password123",
+                "full_name": "Carol",
+                "captcha_answer": answer,
+                "csrf_token": csrf,
+                "website": "",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Still a completed registration awaiting a code - only the email failed.
+    assert body["require_2fa"] is True
+    assert "couldn't email" in body["message"]
+
+    from app.database import SessionLocal
+    from app.models import TwoFactorCode, User
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.username == "carol").first()
+        assert user is not None
+        assert db.query(TwoFactorCode).filter(TwoFactorCode.user_id == user.id).count() == 1
+    finally:
+        db.close()
