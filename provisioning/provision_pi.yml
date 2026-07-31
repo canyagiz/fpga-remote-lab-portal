@@ -50,16 +50,25 @@
     # portal's lab.js walks its own input_image_array by index, so slot N
     # on the Pi must be slot N in that array or "next image" desyncs and
     # the FPGA processes a different picture than the one the student
-    # sees. Testbild_FH is first in lab.js but would sort after
-    # a_/b_/c_stripes, hence the 0_ prefix (same trick already used on
-    # the Cyclone IV Pi). zz_custom.jpg is deliberately last - it is the
-    # per-session upload slot, matching lab.js's trailing
+    # sees. Testbild_FH is first in lab.js, and the 0_ prefix keeps it
+    # there: a case-insensitive collation sorts a bare "Testbild_FH"
+    # between "street_" and "zz_", putting it in the wrong slot. The
+    # prefix originally also had to beat the a_/b_/c_stripes entries,
+    # which are gone as of 2026-07-31 (see below) - it is still needed
+    # for the collation reason alone. zz_custom.jpg is deliberately last
+    # - it is the per-session upload slot, matching lab.js's trailing
     # custom_placeholder.jpg entry.
+    #
+    # The three synthetic stripe patterns (a_stripes0/b_stripes1/
+    # c_stripes2) were dropped from the lab on 2026-07-31, on both the
+    # Pi galleries and lab.js's input_image_array. They must stay out of
+    # this list: re-installing them here would give a freshly provisioned
+    # Pi 13 files against a 10-entry array and desync every slot after
+    # the first. The .jpg files are still in the hardware repo, so
+    # restoring them is a matter of adding the three lines back here AND
+    # in lab.js, in the same alphabetical positions.
     pi_gallery_images:
       - { src: "Testbild_FH.jpg", dest: "0_Testbild_FH.jpg" }
-      - { src: "a_stripes0.jpg", dest: "a_stripes0.jpg" }
-      - { src: "b_stripes1.jpg", dest: "b_stripes1.jpg" }
-      - { src: "c_stripes2.jpg", dest: "c_stripes2.jpg" }
       - { src: "street_0.jpg", dest: "street_0.jpg" }
       - { src: "street_1.jpg", dest: "street_1.jpg" }
       - { src: "street_2.jpg", dest: "street_2.jpg" }
@@ -199,7 +208,7 @@
           loop: "{{ pi_gallery_images }}"
 
         - name: Warn about any extra file in the gallery (it would shift every slot)
-          # Anything here that is neither one of the 12 demo images nor the
+          # Anything here that is neither one of the 9 demo images nor the
           # custom slot silently pushes lab.js's index mapping off by one
           # from that point on. Reported rather than deleted - this is
           # someone's Desktop directory, not ours to clean out.
