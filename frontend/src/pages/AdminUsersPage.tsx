@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import AdminNav from "../components/AdminNav";
 import * as api from "../api/client";
 import { AdminEntry, AdminUserDetail, AdminUserSummary } from "../api/types";
 import { useAuth } from "../context/AuthContext";
@@ -127,7 +128,8 @@ export default function AdminUsersPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl px-6 py-10">
+    <div className="mx-auto max-w-7xl px-6 py-8">
+      <AdminNav />
       <h1 className="text-2xl font-bold tracking-tight">Admin panel</h1>
       <p className="mt-1 text-sm text-muted-foreground">
         {members.length} member{members.length === 1 ? "" : "s"} · manage administrators below

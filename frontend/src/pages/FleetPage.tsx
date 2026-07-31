@@ -26,6 +26,7 @@ import {
   UnclaimedDevice,
 } from "../api/types";
 import { useToast } from "../context/ToastContext";
+import AdminNav from "../components/AdminNav";
 import { HardwareDetector } from "../components/HardwareDetector";
 import { FoundNetworkDevice, NetworkDeviceDetector } from "../components/NetworkDeviceDetector";
 import { PiProvisionDialog } from "../components/PiProvisionDialog";
@@ -668,7 +669,8 @@ export default function FleetPage() {
   ];
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-8">
+    <div className="mx-auto max-w-7xl px-6 py-8">
+      <AdminNav />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Fleet</h1>
