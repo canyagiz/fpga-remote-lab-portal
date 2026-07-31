@@ -267,6 +267,32 @@
             group: pi
             mode: "0755"
 
+        - name: Start the HDMI watchdog now, without waiting for the next login
+          # labwc reads ~/.config/labwc/autostart only when a graphical
+          # session STARTS. Provisioning almost always runs against an
+          # already-running Pi, so the file just installed here sits
+          # dormant until someone reboots - and the "reboot needed" notice
+          # below is easy to skip. That is not hypothetical: on the
+          # Cyclone V Pi the autostart was installed 39 minutes after
+          # labwc had come up and never executed, leaving the output at
+          # 1920x1080 for a week (the line buffers are sized for 1280
+          # columns and wrap early on a 1920-wide signal, so experiment
+          # output came back black/tiled). Kick the same script off now as
+          # well; its own flock makes a second copy exit immediately, so
+          # this stays safe and idempotent. config.txt's
+          # hdmi_force_hotplug genuinely does still need the reboot - this
+          # only covers the mode watchdog.
+          ansible.builtin.shell: |
+            export XDG_RUNTIME_DIR=/run/user/$(id -u)
+            export WAYLAND_DISPLAY=$(ls "$XDG_RUNTIME_DIR" | grep -m1 '^wayland-[0-9]*$')
+            setsid nohup /home/pi/.config/labwc/autostart >/dev/null 2>&1 &
+          become_user: pi
+          changed_when: true
+          # No graphical session yet (fresh image, nobody auto-logged in)
+          # is not a failure - the reboot this playbook asks for will
+          # start it the normal way.
+          failed_when: false
+
         - name: Generate the neutral custom-image placeholder
           ansible.builtin.command: python3 {{ pi_clone_dir }}/cyclone-iv/make_custom_placeholder.py
           args:
@@ -346,6 +372,17 @@
             owner: pi
             group: pi
             mode: "0755"
+
+        - name: Start the HDMI watchdog now, without waiting for the next login
+          # Same reasoning as the Cyclone IV block above - and this is the
+          # board the dormant-autostart bug was actually found on.
+          ansible.builtin.shell: |
+            export XDG_RUNTIME_DIR=/run/user/$(id -u)
+            export WAYLAND_DISPLAY=$(ls "$XDG_RUNTIME_DIR" | grep -m1 '^wayland-[0-9]*$')
+            setsid nohup /home/pi/.config/labwc/autostart >/dev/null 2>&1 &
+          become_user: pi
+          changed_when: true
+          failed_when: false
 
         - name: Generate the neutral custom-image placeholder
           ansible.builtin.command: python3 {{ pi_clone_dir }}/cyclone-v/make_custom_placeholder.py
