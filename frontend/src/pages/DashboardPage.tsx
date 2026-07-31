@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -428,6 +429,16 @@ export default function DashboardPage() {
                       Access Lab
                     </Button>
                   </div>
+                  {/* Design preview only, not a real access mode yet - see
+                      ArtyVideoExperimentPage.tsx. Gated by name rather than
+                      a real "supports video" flag until the hardware/
+                      access-type decision that page is standing in for
+                      actually gets made. */}
+                  {lab.name === "Arty Z7 Lab" && (
+                    <Button variant="outline" className="w-full" asChild>
+                      <Link to={`/labs/${lab.id}/video-preview`}>Access Video Experiment</Link>
+                    </Button>
+                  )}
                   {isGuest && (
                     <p className="text-xs text-muted-foreground">
                       Guest sessions are Demo-only and access-now only. Register for a free

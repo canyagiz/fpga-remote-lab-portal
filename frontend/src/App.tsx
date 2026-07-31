@@ -12,6 +12,7 @@ import AdminGroupsPage from "./pages/AdminGroupsPage";
 import AdminSettingsPage from "./pages/AdminSettingsPage";
 import AdminUsagePage from "./pages/AdminUsagePage";
 import AdminUsersPage from "./pages/AdminUsersPage";
+import ArtyVideoExperimentPage from "./pages/ArtyVideoExperimentPage";
 import CalendarPage from "./pages/CalendarPage";
 import DashboardPage from "./pages/DashboardPage";
 import FleetGraphPage from "./pages/FleetGraphPage";
@@ -53,6 +54,16 @@ export default function App() {
             the hardware container's back-URL still land somewhere valid. */}
         <Route path="/boards" element={<Navigate to="/dashboard" replace />} />
         <Route path="/labs" element={<Navigate to="/dashboard" replace />} />
+        {/* Design preview only (see ArtyVideoExperimentPage.tsx) - not a
+            real hardware-backed access mode yet. */}
+        <Route
+          path="/labs/:labId/video-preview"
+          element={
+            <ProtectedRoute>
+              <ArtyVideoExperimentPage />
+            </ProtectedRoute>
+          }
+        />
         <Route
           path="/calendar"
           element={
