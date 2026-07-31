@@ -511,40 +511,6 @@ export default function DashboardPage() {
                   )}
                 </div>
 
-                <div className="flex divide-x divide-border border-t border-border pt-3 text-xs">
-                  <details className="flex-1 px-2">
-                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-                      Keywords
-                    </summary>
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {lab.keywords?.map((k) => (
-                        <Badge key={k} variant="outline">
-                          {k}
-                        </Badge>
-                      ))}
-                    </div>
-                  </details>
-                  <details className="flex-1 px-2">
-                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-                      Resources
-                    </summary>
-                    <p className="mt-2 text-muted-foreground">
-                      {lab.status === "available" ? "1 board available" : "Currently in use"}
-                    </p>
-                  </details>
-                  <details className="flex-1 px-2">
-                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-                      Features
-                    </summary>
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {lab.features?.map((f) => (
-                        <Badge key={f} variant="outline">
-                          {f}
-                        </Badge>
-                      ))}
-                    </div>
-                  </details>
-                </div>
               </CardContent>
             </Card>
           );
