@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { Fragment, FormEvent, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import {
   ScanResult,
   SerialCollision,
   Shuttle,
+  ShuttleDiagnosis,
   ShuttleRepoStatus,
   UnclaimedDevice,
 } from "../api/types";
@@ -75,6 +76,69 @@ function StatusBadge({ status }: { status: string }) {
   if (status === "online") return <Badge variant="success">online</Badge>;
   if (status === "offline") return <Badge variant="destructive">offline</Badge>;
   return <Badge variant="outline">awaiting first report</Badge>;
+}
+
+/** The layer a diagnosis blames, as a short chip.
+ *
+ * Named after the thing an admin would go and touch, not after the probe
+ * that detected it: "cable / power" sends someone to the rack, "ARP
+ * failed" sends them to a search engine. */
+const FAULT_LAYER: Record<string, string> = {
+  healthy: "no fault found",
+  unreachable: "cable / power",
+  ip_unresponsive: "network config",
+  host_unresponsive: "host OS",
+  agent_container_down: "agent container",
+  lab_service_down: "lab container",
+  lab_service_partial: "one lab container",
+  agent_down: "agent process",
+  no_address: "not configured",
+  // Reported by the agent from inside the lab host - the network ladder
+  // cannot see either of these, so they have no rung of their own.
+  lab_devices_missing: "board device passthrough",
+  lab_container_unhealthy: "lab container",
+};
+
+/** The verdict, its evidence, and what to do - shown inline under a
+ * shuttle that is not reporting.
+ *
+ * The per-probe list is deliberately always visible rather than hidden
+ * behind a toggle: the whole point of this panel is that "stopped
+ * reporting" told nobody anything, and a verdict with its working shown
+ * is what lets an admin disagree with it. */
+function DiagnosisPanel({ diagnosis }: { diagnosis: ShuttleDiagnosis }) {
+  const mark = (ok: boolean | null) =>
+    ok === null ? (
+      <span className="text-muted-foreground" title="not applicable">
+        —
+      </span>
+    ) : ok ? (
+      <span className="text-success-muted-foreground">✓</span>
+    ) : (
+      <span className="text-destructive">✗</span>
+    );
+
+  return (
+    <div className="mt-2 rounded-md border border-border bg-muted/40 p-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={diagnosis.code === "healthy" ? "success" : "destructive"}>
+          {FAULT_LAYER[diagnosis.code] ?? diagnosis.code}
+        </Badge>
+        <span className="text-muted-foreground">checked {formatWhen(diagnosis.checked_at)}</span>
+      </div>
+      <p className="mt-1.5">{diagnosis.headline}</p>
+      {diagnosis.hint && <p className="mt-1 text-muted-foreground">{diagnosis.hint}</p>}
+      <ul className="mt-2 space-y-0.5 font-mono text-[11px]">
+        {diagnosis.probes.map((p) => (
+          <li key={p.key} className="flex gap-2">
+            <span className="w-3 shrink-0">{mark(p.ok)}</span>
+            <span className="shrink-0">{p.target}</span>
+            <span className="text-muted-foreground">{p.detail}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 /** One repo's status + action, for one shuttle row. Compact by design -
@@ -264,6 +328,11 @@ export default function FleetPage() {
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
 
+  // Results of admin-triggered probes, keyed by shuttle id. Held apart
+  // from the shuttle list rather than merged into it so a refresh, which
+  // only carries a diagnosis for offline nodes, cannot wipe the one an
+  // admin just asked for on a node that looks healthy.
+  const [diagnoses, setDiagnoses] = useState<Record<number, ShuttleDiagnosis>>({});
   const [issuedToken, setIssuedToken] = useState<{ name: string; token: string } | null>(null);
   const [updateLog, setUpdateLog] = useState<{ shuttle: Shuttle; repo: ShuttleRepoStatus } | null>(null);
   const [claiming, setClaiming] = useState<UnclaimedDevice | null>(null);
@@ -329,6 +398,25 @@ export default function FleetPage() {
       await refresh();
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to enrol shuttle");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Probe a shuttle on demand.
+   *
+   * Kept separate from the diagnosis the list already carries: that one
+   * is passive, cached and only present for a node that is already
+   * offline. This one is available on any shuttle, because "the page
+   * says online but the lab is dead" is precisely when a per-layer
+   * breakdown is worth waiting a couple of seconds for. */
+  async function handleDiagnose(shuttle: Shuttle) {
+    setBusy(`diag-${shuttle.id}`);
+    try {
+      const result = await api.diagnoseShuttle(shuttle.id);
+      setDiagnoses((prev) => ({ ...prev, [shuttle.id]: result }));
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to diagnose shuttle");
     } finally {
       setBusy(null);
     }
@@ -630,7 +718,19 @@ export default function FleetPage() {
   unclaimed.forEach((u) =>
     attention.push({ text: `New hardware on ${u.shuttle_name}: ${u.usb_serial} — register it as a board`, section: "shuttles" }),
   );
-  shuttles.filter((s) => s.status === "offline").forEach((s) => attention.push({ text: `${s.name} has stopped reporting`, section: "shuttles" }));
+  // "Stopped reporting" is what the portal noticed, not what went wrong.
+  // Once a probe has come back, say which layer actually broke - that is
+  // the difference between "go look at shuttle13" and "check its cable".
+  shuttles
+    .filter((s) => s.status === "offline")
+    .forEach((s) =>
+      attention.push({
+        text: s.diagnosis
+          ? `${s.name} stopped reporting — ${s.diagnosis.headline}`
+          : `${s.name} has stopped reporting — probing it now`,
+        section: "shuttles",
+      }),
+    );
   shuttles.filter((s) => !s.address).forEach((s) => attention.push({ text: `${s.name} has no address set`, section: "shuttles" }));
   // Only the families whose own templates actually ask for a capture
   // card - a board whose family never needs one (Arty Z7's template has
@@ -885,7 +985,8 @@ export default function FleetPage() {
                           <EmptyRow colSpan={8}>No shuttles yet. Enrol one below, then install the agent on it.</EmptyRow>
                         ) : (
                           shuttles.map((s) => (
-                            <TableRow key={s.id}>
+                            <Fragment key={s.id}>
+                            <TableRow>
                               <TableCell className="font-medium">
                                 {s.name}
                                 {s.role === "master" && (
@@ -934,6 +1035,15 @@ export default function FleetPage() {
                                   </Button>
                                   <Button
                                     size="sm"
+                                    variant="secondary"
+                                    disabled={busy === `diag-${s.id}`}
+                                    title="Probe this shuttle layer by layer and name what is actually broken"
+                                    onClick={() => handleDiagnose(s)}
+                                  >
+                                    {busy === `diag-${s.id}` ? "Probing…" : "Diagnose"}
+                                  </Button>
+                                  <Button
+                                    size="sm"
                                     disabled={s.role === "master"}
                                     title={s.role === "master" ? "The master runs the portal — provision new shuttles instead" : undefined}
                                     onClick={() => setProvTarget(s)}
@@ -946,6 +1056,17 @@ export default function FleetPage() {
                                 </div>
                               </TableCell>
                             </TableRow>
+                            {/* An admin-triggered probe wins over the
+                                passive one: it is both newer and the
+                                answer to a question someone just asked. */}
+                            {(diagnoses[s.id] ?? s.diagnosis) && (
+                              <TableRow>
+                                <TableCell colSpan={8} className="pt-0">
+                                  <DiagnosisPanel diagnosis={diagnoses[s.id] ?? (s.diagnosis as ShuttleDiagnosis)} />
+                                </TableCell>
+                              </TableRow>
+                            )}
+                            </Fragment>
                           ))
                         )}
                       </TableBody>

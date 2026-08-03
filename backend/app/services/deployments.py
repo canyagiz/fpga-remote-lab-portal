@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import Board, Device, Lab, LabDeployment, Shuttle
-from app.services import matching
+from app.services import diagnostics, matching
 
 
 @dataclass
@@ -95,12 +95,20 @@ def resolve(db: Session, lab: Lab) -> Resolved | None:
         )
 
     if matching.shuttle_status_is_offline(db, shuttle):
+        # "Stopped reporting" is the symptom, not the fault - a dead
+        # power supply, a pulled cable, a reboot and a crashed agent all
+        # look identical from here. diagnostics probes the machine and
+        # names the layer that actually broke; cached-only, because this
+        # runs while a student waits for the catalogue and must never
+        # block on a network timeout. Falls back to the old wording until
+        # the probe it just started has an answer.
+        diagnosis = diagnostics.diagnose_cached(db, shuttle)
         return Resolved(
             deployment,
             shuttle,
             None,
             False,
-            f"{shuttle.name} has stopped reporting",
+            diagnosis.student if diagnosis else f"{shuttle.name} has stopped reporting",
         )
 
     if not shuttle.address:

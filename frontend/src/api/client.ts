@@ -21,6 +21,7 @@ import {
   ProvisionJobStatus,
   ProvisionRequest,
   Shuttle,
+  ShuttleDiagnosis,
   ShuttleEnrolled,
   ShuttleRepoStatus,
   UnclaimedDevice,
@@ -229,7 +230,8 @@ export const updateLabAccessPolicy = (labId: number, access_policy: LabAccessPol
     method: "PATCH",
     body: JSON.stringify({ access_policy }),
   });
-export const accessLab = (id: number) => get<LabAccess>(`/api/labs/${id}/access`);
+export const accessLab = (id: number, view?: string) =>
+  get<LabAccess>(`/api/labs/${id}/access${view ? `?view=${encodeURIComponent(view)}` : ""}`);
 
 // --- reservations ---
 
@@ -240,16 +242,18 @@ export const makeReservation = (
   date: string,
   time: string,
   accessType: AccessType,
+  view?: string,
 ) =>
   post<Reservation>("/api/reservations", {
     lab_id: labId,
     reservation_date: date,
     reservation_time: time,
     access_type: accessType,
+    view,
   });
 
-export const accessNow = (labId: number, accessType: AccessType) =>
-  post<Reservation>("/api/reservations/access-now", { lab_id: labId, access_type: accessType });
+export const accessNow = (labId: number, accessType: AccessType, view?: string) =>
+  post<Reservation>("/api/reservations/access-now", { lab_id: labId, access_type: accessType, view });
 export const cancelReservation = (id: number) => post<Reservation>(`/api/reservations/${id}/cancel`);
 export const completeLabUsage = (id: number) => post<Reservation>(`/api/reservations/${id}/complete`);
 export const getCalendar = () => get<CalendarEntry[]>("/api/reservations/calendar");
@@ -302,6 +306,13 @@ export const setShuttleAddress = (id: number, address: string) =>
   put<Shuttle>(`/api/admin/fleet/shuttles/${id}/address`, { address });
 export const renameShuttle = (id: number, name: string) =>
   put<Shuttle>(`/api/admin/fleet/shuttles/${id}/name`, { name });
+// POST, not GET: this puts packets on the network every time it is
+// called rather than reading stored state, and it deliberately bypasses
+// the server's short-lived cache. Expect it to take a couple of seconds
+// when the shuttle is genuinely unreachable - that is the timeouts
+// being waited out, which is the measurement.
+export const diagnoseShuttle = (id: number) =>
+  post<ShuttleDiagnosis>(`/api/admin/fleet/shuttles/${id}/diagnose`);
 export const deleteShuttle = (id: number) =>
   del<MessageResponse>(`/api/admin/fleet/shuttles/${id}`);
 export const triggerRepoUpdate = (shuttleId: number, repoName: string) =>

@@ -16,7 +16,7 @@ becomes part of the fleet" is not a trust model.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -59,6 +59,8 @@ from app.schemas import (
     ShuttleEnrolled,
     ShuttleNameUpdate,
     ShuttleOut,
+    ProbeOut,
+    ShuttleDiagnosisOut,
     ShuttleRepoStatusOut,
     UnclaimedDeviceOut,
 )
@@ -68,10 +70,30 @@ from app.security import (
     verify_shuttle_secret,
 )
 from app.config import settings
-from app.services import deployments, discovery, fleet_updates, inventory, matching
+from app.services import (
+    deployments,
+    diagnostics,
+    discovery,
+    fleet_updates,
+    inventory,
+    matching,
+)
 from app.services import requirements as requirements_module
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
+
+
+def _diagnosis_out(diagnosis: diagnostics.Diagnosis) -> ShuttleDiagnosisOut:
+    return ShuttleDiagnosisOut(
+        code=diagnosis.code,
+        headline=diagnosis.headline,
+        hint=diagnosis.hint,
+        probes=[
+            ProbeOut(key=p.key, label=p.label, target=p.target, ok=p.ok, detail=p.detail, ms=p.ms)
+            for p in diagnosis.probes
+        ],
+        checked_at=diagnosis.checked_at,
+    )
 
 
 def _shuttle_out(db: Session, shuttle: Shuttle) -> ShuttleOut:
@@ -80,6 +102,21 @@ def _shuttle_out(db: Session, shuttle: Shuttle) -> ShuttleOut:
             Device.shuttle_id == shuttle.id, Device.is_present.is_(True)
         )
     )
+    status_now = inventory.shuttle_status(shuttle)
+    # Only a node that is actually missing gets probed, and only from
+    # cache: listing the fleet is the most-hit admin route there is, and
+    # making it wait on ICMP timeouts would mean one dead shuttle slowed
+    # down the page whose job is to tell you about it. The refresh this
+    # kicks off lands in time for the next poll.
+    if status_now != "online":
+        diagnosis = diagnostics.diagnose_cached(db, shuttle)
+    else:
+        # An online shuttle still gets a verdict when its own agent
+        # reported something broken inside the lab host. That case is
+        # invisible to the network ladder by definition - every rung it
+        # can reach is green - and it costs no probing to answer, since
+        # the finding arrived with the last report.
+        diagnosis = diagnostics.agent_fault(shuttle.id)
     return ShuttleOut(
         id=shuttle.id,
         name=shuttle.name,
@@ -88,10 +125,12 @@ def _shuttle_out(db: Session, shuttle: Shuttle) -> ShuttleOut:
         role=shuttle.role.value,
         agent_version=shuttle.agent_version,
         last_report_at=shuttle.last_report_at,
+        last_report_ip=shuttle.last_report_ip,
         created_at=shuttle.created_at,
-        status=inventory.shuttle_status(shuttle),
+        status=status_now,
         device_count=device_count or 0,
         repos=fleet_updates.repo_statuses_for(db, shuttle),
+        diagnosis=_diagnosis_out(diagnosis) if diagnosis else None,
     )
 
 
@@ -130,6 +169,7 @@ def authenticate_agent(
 @router.post("/report", response_model=AgentReportAccepted)
 def report(
     payload: AgentReport,
+    request: Request,
     db: Session = Depends(get_db),
     shuttle: Shuttle = Depends(authenticate_agent),
 ):
@@ -137,9 +177,12 @@ def report(
 
     Note what is NOT taken from the body: which shuttle this is. That
     comes from the token alone - accepting a self-declared identity here
-    would let any agent overwrite any other shuttle's inventory.
+    would let any agent overwrite any other shuttle's inventory. The
+    source address is read off the connection for the same reason - it is
+    the one fact about an agent's whereabouts the agent cannot author.
     """
-    count, notices = inventory.ingest(db, shuttle, payload)
+    source_ip = request.client.host if request.client else None
+    count, notices = inventory.ingest(db, shuttle, payload, source_ip=source_ip)
     # Separate from ingest()'s own commit on purpose: this flips any
     # pending command to 'running' so it is never handed to the agent
     # twice, which only needs to happen once ingest has already recorded
@@ -162,6 +205,29 @@ admin_router = APIRouter(
 def list_shuttles(db: Session = Depends(get_db)):
     shuttles = db.scalars(select(Shuttle).order_by(Shuttle.id)).all()
     return [_shuttle_out(db, s) for s in shuttles]
+
+
+@admin_router.post("/shuttles/{shuttle_id}/diagnose", response_model=ShuttleDiagnosisOut)
+def diagnose_shuttle(shuttle_id: int, db: Session = Depends(get_db)):
+    """Probe a shuttle now and say which layer is actually broken.
+
+    POST rather than GET because it is not a read of stored state: it
+    puts packets on the network every time it is called, and `force`
+    deliberately bypasses the cache an admin is asking to look past.
+
+    Blocking is the point here - an admin pressed a button and is
+    waiting for the answer, unlike the passive diagnosis carried on the
+    shuttle list. The probes are individually short-deadlined so the
+    all-timeouts worst case still returns in a few seconds.
+
+    Not restricted to offline shuttles: "it says online but a student
+    says the lab is dead" is exactly when the per-layer breakdown earns
+    its keep.
+    """
+    shuttle = db.get(Shuttle, shuttle_id)
+    if shuttle is None:
+        raise HTTPException(status_code=404, detail="Shuttle not found")
+    return _diagnosis_out(diagnostics.diagnose(db, shuttle, force=True))
 
 
 @admin_router.post("/shuttles", response_model=ShuttleEnrolled, status_code=201)

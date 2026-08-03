@@ -214,6 +214,36 @@ export interface ShuttleRepoStatus {
   update_finished_at: string | null;
 }
 
+/** One rung of the diagnostic ladder.
+ *
+ * `ok` is a tri-state and must be rendered as one: true passed, false
+ * failed, null NOT APPLICABLE. Colouring a null red would report a
+ * check that was deliberately skipped as a fault. */
+export interface Probe {
+  key: string;
+  label: string;
+  target: string;
+  ok: boolean | null;
+  detail: string;
+  ms: number | null;
+}
+
+/** Why a shuttle is not reporting, measured rather than assumed.
+ *
+ * `headline` and `hint` are admin-only: they name internal addresses,
+ * ports and container names. The student-facing wording never comes
+ * from here - it arrives already sanitised as a deployment's `reason`. */
+export interface ShuttleDiagnosis {
+  // "healthy" | "unreachable" | "ip_unresponsive" | "host_unresponsive"
+  // | "agent_container_down" | "lab_service_down" | "lab_service_partial"
+  // | "agent_down" | "no_address"
+  code: string;
+  headline: string;
+  hint: string | null;
+  probes: Probe[];
+  checked_at: string;
+}
+
 export interface Shuttle {
   id: number;
   name: string;
@@ -224,11 +254,18 @@ export interface Shuttle {
   role: string;
   agent_version: string | null;
   last_report_at: string | null;
+  // Observed from the connection the last report arrived on - where the
+  // AGENT lives, which is usually a different container from `address`.
+  last_report_ip: string | null;
   created_at: string;
   // Derived per request, never stored - "online" | "offline" | "never_reported".
   status: string;
   device_count: number;
   repos: ShuttleRepoStatus[];
+  // Only present for a shuttle that is not online, and only once a probe
+  // has actually completed - the list endpoint never blocks waiting for
+  // one, so the first poll after a failure can still be null.
+  diagnosis: ShuttleDiagnosis | null;
 }
 
 export interface ShuttleEnrolled {

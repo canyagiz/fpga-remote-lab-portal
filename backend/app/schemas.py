@@ -342,11 +342,17 @@ class ReservationCreate(BaseModel):
     # Which mode this scheduled slot is for - defaults to demo so any
     # older client that doesn't send it keeps the pre-Lab-mode behaviour.
     access_type: ReservationAccessType = ReservationAccessType.demo
+    # "video" for the Arty video experiment, otherwise omitted - see
+    # Reservation.requested_view. Not validated against a fixed set here:
+    # an unrecognised value just falls through to the plain access_type
+    # behaviour in access_lab, the same as omitting it.
+    view: str | None = None
 
 
 class JoinQueueRequest(BaseModel):
     lab_id: int
     access_type: ReservationAccessType = ReservationAccessType.demo
+    view: str | None = None
 
 
 class ReservationOut(BaseModel):
@@ -583,6 +589,19 @@ class AgentReport(BaseModel):
     # them in, so a report missing these keys is not a validation error).
     repos: list[AgentRepoStatus] = Field(default_factory=list, max_length=16)
     update_results: list[AgentUpdateResult] = Field(default_factory=list, max_length=16)
+    # Health of the lab-hardware containers running on the shuttle itself,
+    # as the agent sees them from inside - the complement to
+    # services/diagnostics.py's own probes, which only measure the shuttle
+    # from the outside (network reachability) and so can never see "the
+    # container is up but wedged" the way the agent standing next to it
+    # can. Untyped on purpose - services/diagnostics.py::record_agent_health
+    # only ever stores whatever shape arrives (model_dump() if it has one,
+    # else the raw value) rather than interpreting it, so a future agent
+    # build can change what it reports here without a schema migration on
+    # this side. None (the default) is what every agent build sends today
+    # - none of them populate this key yet - and is handled as "not
+    # measured", not "unhealthy" (see record_agent_health).
+    local_health: object | None = None
 
 
 class AgentCommandOut(BaseModel):
@@ -649,6 +668,39 @@ class ShuttleRepoStatusOut(BaseModel):
     update_finished_at: datetime | None = None
 
 
+class ProbeOut(BaseModel):
+    """One rung of the diagnostic ladder, with its evidence.
+
+    `ok` is a tri-state: true passed, false failed, null not applicable.
+    A skipped rung is not a failed one and must not be coloured as though
+    it were - see services/diagnostics.py::Probe.
+    """
+
+    key: str
+    label: str
+    target: str
+    ok: bool | None
+    detail: str
+    ms: int | None = None
+
+
+class ShuttleDiagnosisOut(BaseModel):
+    """Why a shuttle is not reporting, and what to do about it.
+
+    Admin-only. `headline` and `hint` name internal addresses, ports and
+    container names on purpose - they are for whoever can go and fix the
+    machine. The student-facing wording is a separate, address-free
+    sentence that reaches the catalogue through
+    services/deployments.py::resolve, not through this model.
+    """
+
+    code: str
+    headline: str
+    hint: str | None
+    probes: list[ProbeOut] = Field(default_factory=list)
+    checked_at: datetime
+
+
 class ShuttleOut(BaseModel):
     model_config = {"from_attributes": True}
 
@@ -662,12 +714,19 @@ class ShuttleOut(BaseModel):
     role: str
     agent_version: str | None
     last_report_at: datetime | None
+    # Where the last report came from, observed from the connection.
+    # Diagnostic only - see Shuttle.last_report_ip.
+    last_report_ip: str | None = None
     created_at: datetime
     # Derived, not stored: a node is online if it reported recently
     # enough. See services/inventory.py::shuttle_status.
     status: str
     device_count: int
     repos: list[ShuttleRepoStatusOut] = Field(default_factory=list)
+    # Only ever set for a shuttle that is NOT online, and only once a
+    # probe has actually run - never blocks this response waiting for
+    # one. See services/diagnostics.py::diagnose_cached.
+    diagnosis: ShuttleDiagnosisOut | None = None
 
 
 class CreateShuttleRequest(BaseModel):

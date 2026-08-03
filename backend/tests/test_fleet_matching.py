@@ -47,6 +47,20 @@ FTDI = {
     "signature": "ftdi-ft2232",
     "jtag": None,
 }
+# A second Arty, on a second machine. Same model and therefore the same
+# vendor/product/signature as FTDI above - only the serial differs, which
+# is exactly how two of the same board are told apart.
+FTDI_B = {
+    "kind": "programmer",
+    "usb_vendor_id": "0403",
+    "usb_product_id": "6010",
+    "usb_serial": "003017A6FDD7",
+    "product": "Digilent Adept USB Device",
+    "manufacturer": "Digilent",
+    "sysfs_path": "1-5.2",
+    "signature": "ftdi-ft2232",
+    "jtag": None,
+}
 MAGEWELL = {
     "kind": "video_capture",
     "usb_vendor_id": "2935",
@@ -283,15 +297,26 @@ def test_the_same_lab_is_compared_against_every_shuttle_that_has_the_board(clien
     _admin(client)
     _, a_token = _enrol(client, "Shuttle A")
     _, b_token = _enrol(client, "Shuttle B")
-    # Both have the Arty board's programmer; only B also has its capture card.
+    # An Arty on each machine - two boards, two programmers, two serials.
+    # Deliberately NOT the same serial on both: one physical programmer
+    # cannot be plugged into two machines at once, and reporting it as
+    # such is a serial collision, which build_inventory refuses to
+    # resolve rather than guess at (see the collision test below). Only
+    # B also has a capture card.
     _post(client, a_token, _report([BLASTER, FTDI]))
-    _post(client, b_token, _report([FTDI, MAGEWELL], _signal("D206240701386", True)))
+    _post(client, b_token, _report([FTDI_B, MAGEWELL], _signal("D206240701386", True)))
     _register_board(client)
     _register_board(
         client,
         label="Arty #1",
         family="zynq_7020",
         programmer_serial="003017A6FDC3",
+    )
+    _register_board(
+        client,
+        label="Arty #2",
+        family="zynq_7020",
+        programmer_serial="003017A6FDD7",
         video_capture_serial="D206240701386",
     )
 
@@ -308,6 +333,50 @@ def test_the_same_lab_is_compared_against_every_shuttle_that_has_the_board(clien
     by_shuttle = {r["shuttle_name"]: r for r in reports}
     assert by_shuttle["Shuttle A"]["deployable"] is False
     assert by_shuttle["Shuttle B"]["deployable"] is True
+
+
+def test_a_serial_reported_live_on_two_shuttles_is_claimed_by_neither(client):
+    """A board is withheld, not guessed at, while its serial collides.
+
+    Cheap USB-Blaster clones ship with a factory serial that is not
+    unique, so two different physical units really can report the same
+    one - and then "which shuttle is this board on" has no honest answer
+    until a human pins it. Reporting it attached to whichever shuttle
+    happened to be queried first would be a guess presented as a fact,
+    so build_inventory drops the board from BOTH inventories and the
+    template is asked of neither.
+
+    This is the behaviour that makes the fixture in the test above use
+    two distinct serials; keeping it asserted here means the guard
+    cannot be quietly lost.
+    """
+    _admin(client)
+    _, a_token = _enrol(client, "Shuttle A")
+    _, b_token = _enrol(client, "Shuttle B")
+    # The same programmer serial, live on both machines at once.
+    _post(client, a_token, _report([FTDI]))
+    _post(client, b_token, _report([FTDI, MAGEWELL], _signal("D206240701386", True)))
+    _register_board(
+        client,
+        label="Arty #1",
+        family="zynq_7020",
+        programmer_serial="003017A6FDC3",
+        video_capture_serial="D206240701386",
+    )
+
+    arty_template = _template(
+        client,
+        name="Arty Vision Lab",
+        requirements=[{"type": "fpga", "family": "zynq_7020"}],
+    )
+    reports = client.get(f"/api/admin/fleet/templates/{arty_template}/gaps").json()
+    assert reports == []
+
+    # The collision itself is surfaced, so it is refused loudly rather
+    # than silently - that endpoint is what drives the Fleet banner an
+    # admin resolves it from.
+    collisions = client.get("/api/admin/fleet/collisions").json()
+    assert [c["usb_serial"] for c in collisions] == ["003017A6FDC3"]
 
 
 def test_a_programmer_requirement_distinguishes_toolchains(client):

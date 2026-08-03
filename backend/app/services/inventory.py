@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Device, Shuttle
 from app.schemas import AgentReport, SCHEMA_VERSION_SUPPORTED
-from app.services import fleet_updates
+from app.services import diagnostics, fleet_updates
 
 # A node is considered online if it reported within this window. It has
 # to be comfortably longer than the agent's own scan interval, or a
@@ -85,8 +85,20 @@ def _match_existing(
     return None
 
 
-def ingest(db: Session, shuttle: Shuttle, report: AgentReport) -> tuple[int, list[str]]:
-    """Make the database agree with this report. Returns (count, notices)."""
+def ingest(
+    db: Session,
+    shuttle: Shuttle,
+    report: AgentReport,
+    *,
+    source_ip: str | None = None,
+) -> tuple[int, list[str]]:
+    """Make the database agree with this report. Returns (count, notices).
+
+    `source_ip` is observed from the connection by the caller, not read
+    from the report - see Shuttle.last_report_ip. Optional so that the
+    tests, which call this directly with no request, need no fixture for
+    it; a None simply leaves the last known address in place.
+    """
     now = datetime.utcnow()
     notices: list[str] = []
 
@@ -145,9 +157,15 @@ def ingest(db: Session, shuttle: Shuttle, report: AgentReport) -> tuple[int, lis
         if device.id not in seen and device.is_present:
             device.is_present = False
 
+    # Kept out of the database deliberately - see
+    # diagnostics.record_agent_health for why.
+    diagnostics.record_agent_health(shuttle.id, report.local_health)
+
     shuttle.hostname = report.hostname
     shuttle.agent_version = report.agent_version
     shuttle.last_report_at = now
+    if source_ip:
+        shuttle.last_report_ip = source_ip
 
     fleet_updates.upsert_repo_statuses(db, shuttle, report.repos)
     fleet_updates.apply_update_results(db, shuttle, report.update_results)

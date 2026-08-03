@@ -273,6 +273,16 @@ class Reservation(Base):
     # would start a brand-new independent session on the same physical
     # board, letting several tabs control the same hardware at once.
     weblab_session_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Set at booking time (either reserved for later or access-now'd) and
+    # read back by routers/labs.py::access_lab. Not a new access_type: a
+    # video-experiment session is booked/queued/quota'd/calendared exactly
+    # like a plain "lab" one (access_type stays "lab") - this only records
+    # which overlay page CT300 should render once the session opens, so a
+    # reservation made from the Access Video Experiment button still opens
+    # the video page later, however it ends up being opened (promoted from
+    # the queue, resumed from "My reservations", a page reload...) without
+    # the caller having to remember and re-pass it every time.
+    requested_view: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # Separate from usage_start_time on purpose: usage_start_time marks
     # when the reservation itself was promoted to active (used for the
     # board's occupied window, the calendar, and the "demoed" stat - see
@@ -421,6 +431,16 @@ class Shuttle(Base):
     # Absence of this is what marks a node offline; see
     # services/inventory.py::shuttle_status.
     last_report_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The source address the last report actually arrived from - observed
+    # from the connection, never taken from the report body, so it cannot
+    # be spoofed by an agent the way `hostname` can. `address` above says
+    # where this machine's LAB containers are; the agent usually runs in a
+    # different container with a different address, and this is the only
+    # place that one is known. services/diagnostics.py probes it to tell
+    # "the agent's container is down" apart from "the agent process died",
+    # which is otherwise indistinguishable from silence alone. Diagnostic
+    # only: nothing routes student traffic here.
+    last_report_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
     enrolled_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
