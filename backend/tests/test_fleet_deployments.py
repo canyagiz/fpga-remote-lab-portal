@@ -9,6 +9,8 @@ and a lab whose hardware is not fit to serve stops being offered.
 
 from unittest.mock import patch
 
+from app import models
+from app.database import SessionLocal
 from tests.helpers import login, make_admin, register
 
 
@@ -70,13 +72,24 @@ def _report(devices, signal=True):
 
 
 def _fleet(client, address="10.30.70.23", devices=None, signal=True):
-    """Enrol a shuttle, give it an address, and report hardware."""
-    body = client.post("/api/admin/fleet/shuttles", json={"name": "Shuttle A"}).json()
+    """Enrol a shuttle, give it an address, and report hardware.
+
+    Enrolment itself now requires an address, so `address=None` can no
+    longer be reached through the API - it is produced here by clearing
+    the column directly afterwards, to keep exercising the deployment
+    gate's defensive handling of a row that predates that requirement
+    (see test_a_shuttle_without_an_address_is_refused_not_guessed).
+    """
+    body = client.post(
+        "/api/admin/fleet/shuttles",
+        json={"name": "Shuttle A", "address": address or "10.30.70.23"},
+    ).json()
     shuttle_id, token = body["shuttle"]["id"], body["token"]
-    if address:
-        client.put(
-            f"/api/admin/fleet/shuttles/{shuttle_id}/address", json={"address": address}
-        )
+    if address is None:
+        with SessionLocal() as db:
+            shuttle = db.get(models.Shuttle, shuttle_id)
+            shuttle.address = None
+            db.commit()
     report = _report(devices if devices is not None else [BLASTER, MAGEWELL], signal)
     assert (
         client.post(

@@ -11,8 +11,10 @@ from datetime import datetime, timedelta
 from tests.helpers import login, register
 
 
-def _enrol(client, name="Shuttle A", role="worker"):
-    response = client.post("/api/admin/fleet/shuttles", json={"name": name, "role": role})
+def _enrol(client, name="Shuttle A", role="worker", address="10.30.70.23"):
+    response = client.post(
+        "/api/admin/fleet/shuttles", json={"name": name, "role": role, "address": address}
+    )
     assert response.status_code == 201, response.text
     body = response.json()
     return body["shuttle"]["id"], body["token"]

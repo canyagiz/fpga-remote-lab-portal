@@ -337,6 +337,7 @@ export default function FleetPage() {
   const [updateLog, setUpdateLog] = useState<{ shuttle: Shuttle; repo: ShuttleRepoStatus } | null>(null);
   const [claiming, setClaiming] = useState<UnclaimedDevice | null>(null);
   const [newShuttleName, setNewShuttleName] = useState("");
+  const [newShuttleAddress, setNewShuttleAddress] = useState("");
   // Which board/shuttle a network-backed endpoint is being set for.
   const [gpioBoard, setGpioBoard] = useState<Board | null>(null);
   const [gapFix, setGapFix] = useState<GapFix | null>(null);
@@ -389,12 +390,14 @@ export default function FleetPage() {
   async function handleEnrol(e: FormEvent) {
     e.preventDefault();
     const name = newShuttleName.trim();
-    if (!name) return;
+    const address = newShuttleAddress.trim();
+    if (!name || !address) return;
     setBusy("enrol");
     try {
-      const result = await api.enrolShuttle(name);
+      const result = await api.enrolShuttle(name, address);
       setIssuedToken({ name: result.shuttle.name, token: result.token });
       setNewShuttleName("");
+      setNewShuttleAddress("");
       await refresh();
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to enrol shuttle");
@@ -1075,15 +1078,26 @@ export default function FleetPage() {
 
                   <form onSubmit={handleEnrol} className="mt-4 flex flex-wrap items-end gap-2">
                     <div className="grow">
-                      <Label htmlFor="shuttle-name">Enrol a shuttle</Label>
+                      <Label htmlFor="shuttle-name">Name</Label>
                       <Input id="shuttle-name" value={newShuttleName} onChange={(e) => setNewShuttleName(e.target.value)} placeholder="pc-3vrl07" />
                     </div>
-                    <Button type="submit" disabled={busy === "enrol" || !newShuttleName.trim()}>
+                    <div className="grow">
+                      <Label htmlFor="shuttle-address">Address</Label>
+                      <Input
+                        id="shuttle-address"
+                        value={newShuttleAddress}
+                        onChange={(e) => setNewShuttleAddress(e.target.value)}
+                        placeholder="10.30.70.23"
+                      />
+                    </div>
+                    <Button type="submit" disabled={busy === "enrol" || !newShuttleName.trim() || !newShuttleAddress.trim()}>
                       Enrol
                     </Button>
                   </form>
                   <p className="mt-2 text-xs text-muted-foreground">
-                    Enrolling issues an agent token, shown once. A machine cannot add itself to the fleet.
+                    Enrolling issues an agent token, shown once. A machine cannot add itself to the fleet. The
+                    address is where this shuttle's lab containers are reached — student browsers are sent here,
+                    so it has to be known now, not added later.
                   </p>
                 </CardContent>
               </Card>

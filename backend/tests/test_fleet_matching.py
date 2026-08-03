@@ -18,8 +18,8 @@ def _admin(client):
     login(client, "root")
 
 
-def _enrol(client, name="Shuttle A"):
-    response = client.post("/api/admin/fleet/shuttles", json={"name": name})
+def _enrol(client, name="Shuttle A", address="10.30.70.23"):
+    response = client.post("/api/admin/fleet/shuttles", json={"name": name, "address": address})
     assert response.status_code == 201, response.text
     body = response.json()
     return body["shuttle"]["id"], body["token"]

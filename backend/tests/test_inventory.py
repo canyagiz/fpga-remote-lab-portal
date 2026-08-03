@@ -15,8 +15,10 @@ the hardware actually produces.
 from tests.helpers import login, make_admin, register
 
 
-def _enrol(client, name="Shuttle A", role="worker"):
-    response = client.post("/api/admin/fleet/shuttles", json={"name": name, "role": role})
+def _enrol(client, name="Shuttle A", role="worker", address="10.30.70.23"):
+    response = client.post(
+        "/api/admin/fleet/shuttles", json={"name": name, "role": role, "address": address}
+    )
     assert response.status_code == 201, response.text
     body = response.json()
     return body["shuttle"]["id"], body["token"]
@@ -88,7 +90,12 @@ def _post(client, token, report):
 def test_enrolment_requires_admin(client):
     register(client, "alice", "alice@example.com")
     login(client, "alice")
-    assert client.post("/api/admin/fleet/shuttles", json={"name": "X"}).status_code == 403
+    assert (
+        client.post(
+            "/api/admin/fleet/shuttles", json={"name": "X", "address": "10.30.70.23"}
+        ).status_code
+        == 403
+    )
     assert client.get("/api/admin/fleet/shuttles").status_code == 403
 
 
@@ -108,8 +115,21 @@ def test_shuttle_names_are_unique_case_insensitively(client):
     register(client, "root", "root@example.com")
     login(client, "root")
     _enrol(client, "Shuttle A")
-    duplicate = client.post("/api/admin/fleet/shuttles", json={"name": "shuttle a"})
+    duplicate = client.post(
+        "/api/admin/fleet/shuttles", json={"name": "shuttle a", "address": "10.30.70.24"}
+    )
     assert duplicate.status_code == 409
+
+
+def test_enrolment_requires_an_address(client):
+    """An address left for later is exactly how a shuttle ends up
+    unusable and forgotten - see test_a_shuttle_without_an_address_is_
+    refused_not_guessed in test_fleet_deployments.py for what that state
+    costs once a lab tries to deploy onto it."""
+    register(client, "root", "root@example.com")
+    login(client, "root")
+    response = client.post("/api/admin/fleet/shuttles", json={"name": "Shuttle A"})
+    assert response.status_code == 422
 
 
 # ---- agent authentication -------------------------------------------

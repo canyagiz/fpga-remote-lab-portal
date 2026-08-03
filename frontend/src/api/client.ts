@@ -298,8 +298,8 @@ export const getShuttles = () => get<Shuttle[]>("/api/admin/fleet/shuttles");
 // The response carries the agent token in plaintext - it is the only
 // time the server will ever produce it, so the caller must show it to
 // the admin rather than discard it.
-export const enrolShuttle = (name: string, role = "worker") =>
-  post<ShuttleEnrolled>("/api/admin/fleet/shuttles", { name, role });
+export const enrolShuttle = (name: string, address: string, role = "worker") =>
+  post<ShuttleEnrolled>("/api/admin/fleet/shuttles", { name, address, role });
 export const rotateShuttleToken = (id: number) =>
   post<ShuttleEnrolled>(`/api/admin/fleet/shuttles/${id}/rotate-token`);
 export const setShuttleAddress = (id: number, address: string) =>

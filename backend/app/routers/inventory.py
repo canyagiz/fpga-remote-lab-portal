@@ -252,6 +252,7 @@ def enrol_shuttle(
     shuttle = Shuttle(
         name=payload.name.strip(),
         role=role,
+        address=payload.address.strip(),
         token_hash="",  # replaced below, once the row has an id
         enrolled_by_user_id=admin.id,
     )

@@ -732,6 +732,12 @@ class ShuttleOut(BaseModel):
 class CreateShuttleRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     role: str = Field(default="worker", max_length=16)
+    # Required at enrolment, not left for a later "Set address" click: a
+    # shuttle with no address is unusable (deployable=True can never be
+    # reached), and it used to be trivial to create one and forget the
+    # follow-up step. See ShuttleAddressUpdate for why this stays admin-set
+    # rather than agent-reported.
+    address: str = Field(min_length=1, max_length=255)
 
 
 class ShuttleEnrolled(BaseModel):
