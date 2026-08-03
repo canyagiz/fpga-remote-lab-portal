@@ -82,7 +82,7 @@ def _fleet(client, address="10.30.70.23", devices=None, signal=True):
     """
     body = client.post(
         "/api/admin/fleet/shuttles",
-        json={"name": "Shuttle A", "address": address or "10.30.70.23"},
+        json={"address": address or "10.30.70.23"},
     ).json()
     shuttle_id, token = body["shuttle"]["id"], body["token"]
     if address is None:
@@ -182,7 +182,8 @@ def test_the_address_comes_from_the_shuttle_holding_the_board(client):
 
     assert deployment["available"] is True
     assert deployment["backend_url"] == "http://10.30.70.23:5001"
-    assert deployment["shuttle_name"] == "Shuttle A"
+    # Name is no longer client-chosen - it starts out equal to address.
+    assert deployment["shuttle_name"] == "10.30.70.23"
 
 
 def test_a_shuttle_without_an_address_is_refused_not_guessed(client):

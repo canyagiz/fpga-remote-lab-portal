@@ -11,9 +11,9 @@ from datetime import datetime, timedelta
 from tests.helpers import login, register
 
 
-def _enrol(client, name="Shuttle A", role="worker", address="10.30.70.23"):
+def _enrol(client, address="10.30.70.23", role="worker"):
     response = client.post(
-        "/api/admin/fleet/shuttles", json={"name": name, "role": role, "address": address}
+        "/api/admin/fleet/shuttles", json={"address": address, "role": role}
     )
     assert response.status_code == 201, response.text
     body = response.json()
@@ -248,8 +248,8 @@ def test_a_result_for_a_foreign_shuttles_command_is_ignored_not_applied(client):
     """A command_id is only ever meaningful scoped to the shuttle that
     owns it - a report must never resolve someone else's row."""
     as_admin(client)
-    shuttle_a, token_a = _enrol(client, name="Shuttle A")
-    shuttle_b, token_b = _enrol(client, name="Shuttle B")
+    shuttle_a, token_a = _enrol(client, address="10.30.70.23")
+    shuttle_b, token_b = _enrol(client, address="10.30.70.24")
     _post(client, token_a, _report(repos=[{"name": "hardware", "checked_at": "2026-07-29T12:00:00+00:00"}]))
     _post(client, token_b, _report(repos=[{"name": "hardware", "checked_at": "2026-07-29T12:00:00+00:00"}]))
 

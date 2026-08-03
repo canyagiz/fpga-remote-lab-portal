@@ -730,7 +730,11 @@ class ShuttleOut(BaseModel):
 
 
 class CreateShuttleRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    # No `name` here on purpose: at enrolment nobody has met the machine
+    # yet, so a typed-in label is either a guess or a placeholder either
+    # way - see enrol_shuttle for what it defaults to instead. Renaming
+    # once the admin knows what to call it is a separate, existing action
+    # (PUT .../name) that stays available any time after.
     role: str = Field(default="worker", max_length=16)
     # Required at enrolment, not left for a later "Set address" click: a
     # shuttle with no address is unusable (deployable=True can never be

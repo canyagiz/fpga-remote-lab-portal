@@ -240,6 +240,13 @@ def enrol_shuttle(
 
     The token is returned here and nowhere else - only its hash is
     stored, so this response is the single opportunity to capture it.
+
+    `name` starts out equal to `address`: nobody has met the machine yet
+    at enrolment time, so there is nothing truer to call it than where it
+    is reached, and inventing a placeholder (a random slug, "shuttle-7")
+    would only replace one guess with a worse one. `PUT .../name` renames
+    it once an admin actually knows what to call it - unaffected by this,
+    still the way to do that.
     """
     try:
         role = ShuttleRole(payload.role)
@@ -249,10 +256,11 @@ def enrol_shuttle(
             detail=f"Role must be one of: {', '.join(r.value for r in ShuttleRole)}",
         )
 
+    address = payload.address.strip()
     shuttle = Shuttle(
-        name=payload.name.strip(),
+        name=address,
         role=role,
-        address=payload.address.strip(),
+        address=address,
         token_hash="",  # replaced below, once the row has an id
         enrolled_by_user_id=admin.id,
     )
@@ -263,7 +271,7 @@ def enrol_shuttle(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A shuttle with that name already exists",
+            detail="A shuttle at that address is already enrolled",
         )
 
     # The id has to exist before the token can embed it, hence flush

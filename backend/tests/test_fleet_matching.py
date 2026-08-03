@@ -18,8 +18,8 @@ def _admin(client):
     login(client, "root")
 
 
-def _enrol(client, name="Shuttle A", address="10.30.70.23"):
-    response = client.post("/api/admin/fleet/shuttles", json={"name": name, "address": address})
+def _enrol(client, address="10.30.70.23"):
+    response = client.post("/api/admin/fleet/shuttles", json={"address": address})
     assert response.status_code == 201, response.text
     body = response.json()
     return body["shuttle"]["id"], body["token"]
@@ -167,8 +167,8 @@ def test_a_board_follows_its_programmer_between_shuttles(client):
     """The point of binding identity to the serial: moving hardware needs
     no edit anywhere."""
     _admin(client)
-    first_id, first_token = _enrol(client, "Shuttle A")
-    second_id, second_token = _enrol(client, "Shuttle B")
+    first_id, first_token = _enrol(client, address="10.30.70.23")
+    second_id, second_token = _enrol(client, address="10.30.70.24")
     _post(client, first_token, _report([BLASTER]))
     _register_board(client)
 
@@ -181,7 +181,7 @@ def test_a_board_follows_its_programmer_between_shuttles(client):
 
     board = client.get("/api/admin/fleet/boards").json()[0]
     assert board["shuttle_id"] == second_id
-    assert board["shuttle_name"] == "Shuttle B"
+    assert board["shuttle_name"] == "10.30.70.24"
 
 
 # ---- templates -------------------------------------------------------
@@ -295,8 +295,8 @@ def test_the_same_lab_is_compared_against_every_shuttle_that_has_the_board(clien
     test_a_template_for_an_absent_board_is_not_asked_of_shuttles_without_it) -
     it just is not asked."""
     _admin(client)
-    _, a_token = _enrol(client, "Shuttle A")
-    _, b_token = _enrol(client, "Shuttle B")
+    _, a_token = _enrol(client, address="10.30.70.23")
+    _, b_token = _enrol(client, address="10.30.70.24")
     # An Arty on each machine - two boards, two programmers, two serials.
     # Deliberately NOT the same serial on both: one physical programmer
     # cannot be plugged into two machines at once, and reporting it as
@@ -331,8 +331,8 @@ def test_the_same_lab_is_compared_against_every_shuttle_that_has_the_board(clien
     )
     reports = client.get(f"/api/admin/fleet/templates/{arty_template}/gaps").json()
     by_shuttle = {r["shuttle_name"]: r for r in reports}
-    assert by_shuttle["Shuttle A"]["deployable"] is False
-    assert by_shuttle["Shuttle B"]["deployable"] is True
+    assert by_shuttle["10.30.70.23"]["deployable"] is False
+    assert by_shuttle["10.30.70.24"]["deployable"] is True
 
 
 def test_a_serial_reported_live_on_two_shuttles_is_claimed_by_neither(client):
@@ -351,8 +351,8 @@ def test_a_serial_reported_live_on_two_shuttles_is_claimed_by_neither(client):
     cannot be quietly lost.
     """
     _admin(client)
-    _, a_token = _enrol(client, "Shuttle A")
-    _, b_token = _enrol(client, "Shuttle B")
+    _, a_token = _enrol(client, address="10.30.70.23")
+    _, b_token = _enrol(client, address="10.30.70.24")
     # The same programmer serial, live on both machines at once.
     _post(client, a_token, _report([FTDI]))
     _post(client, b_token, _report([FTDI, MAGEWELL], _signal("D206240701386", True)))

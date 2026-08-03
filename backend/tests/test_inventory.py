@@ -15,9 +15,9 @@ the hardware actually produces.
 from tests.helpers import login, make_admin, register
 
 
-def _enrol(client, name="Shuttle A", role="worker", address="10.30.70.23"):
+def _enrol(client, address="10.30.70.23", role="worker"):
     response = client.post(
-        "/api/admin/fleet/shuttles", json={"name": name, "role": role, "address": address}
+        "/api/admin/fleet/shuttles", json={"address": address, "role": role}
     )
     assert response.status_code == 201, response.text
     body = response.json()
@@ -91,9 +91,7 @@ def test_enrolment_requires_admin(client):
     register(client, "alice", "alice@example.com")
     login(client, "alice")
     assert (
-        client.post(
-            "/api/admin/fleet/shuttles", json={"name": "X", "address": "10.30.70.23"}
-        ).status_code
+        client.post("/api/admin/fleet/shuttles", json={"address": "10.30.70.23"}).status_code
         == 403
     )
     assert client.get("/api/admin/fleet/shuttles").status_code == 403
@@ -111,12 +109,16 @@ def test_enrolment_returns_a_token_only_once(client):
     assert token not in str(listing)
 
 
-def test_shuttle_names_are_unique_case_insensitively(client):
+def test_shuttle_addresses_are_unique_case_insensitively(client):
+    """Name is no longer client-chosen - it starts out equal to address
+    (see enrol_shuttle) - so this is now really an address-uniqueness
+    check. A hostname-shaped value is used rather than a bare IP so the
+    case-insensitive part of the claim is actually exercised."""
     register(client, "root", "root@example.com")
     login(client, "root")
-    _enrol(client, "Shuttle A")
+    _enrol(client, address="Shuttle-A.local")
     duplicate = client.post(
-        "/api/admin/fleet/shuttles", json={"name": "shuttle a", "address": "10.30.70.24"}
+        "/api/admin/fleet/shuttles", json={"address": "shuttle-a.local"}
     )
     assert duplicate.status_code == 409
 
@@ -128,7 +130,7 @@ def test_enrolment_requires_an_address(client):
     costs once a lab tries to deploy onto it."""
     register(client, "root", "root@example.com")
     login(client, "root")
-    response = client.post("/api/admin/fleet/shuttles", json={"name": "Shuttle A"})
+    response = client.post("/api/admin/fleet/shuttles", json={})
     assert response.status_code == 422
 
 
@@ -180,8 +182,8 @@ def test_identity_comes_from_the_token_not_the_body(client):
     """Two shuttles, and one cannot overwrite the other's inventory."""
     register(client, "root", "root@example.com")
     login(client, "root")
-    first_id, first_token = _enrol(client, "Shuttle A")
-    second_id, second_token = _enrol(client, "Shuttle B")
+    first_id, first_token = _enrol(client, address="10.30.70.23")
+    second_id, second_token = _enrol(client, address="10.30.70.24")
 
     _post(client, first_token, _report())
     # B reports nothing at all, while claiming A's hostname.
