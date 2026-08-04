@@ -818,10 +818,22 @@ class DeviceOccurrenceOut(BaseModel):
     device_id: int
     shuttle_id: int
     shuttle_name: str
+    # Where a fix actually gets typed - the collision UI has no way to
+    # execute anything on the shuttle itself (see services/rebrand.py), so
+    # this is shown to the admin as "ssh into this address".
+    shuttle_address: str | None
     sysfs_path: str
     product: str | None
     manufacturer: str | None
     first_seen_at: datetime
+    usb_vendor_id: str
+    usb_product_id: str
+    # Whether this specific chip is a known-safe EEPROM rewrite target -
+    # see services/rebrand.py.classify(). False for anything not
+    # explicitly verified, e.g. the Magewell capture cards, which use
+    # unrelated silicon with no known-safe rewrite path.
+    rebrandable: bool
+    rebrand_block_reason: str | None
 
 
 class SerialCollisionOut(BaseModel):

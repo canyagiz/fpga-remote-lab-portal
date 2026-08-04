@@ -334,10 +334,19 @@ export interface DeviceOccurrence {
   device_id: number;
   shuttle_id: number;
   shuttle_name: string;
+  shuttle_address: string | null;
   sysfs_path: string;
   product: string | null;
   manufacturer: string | null;
   first_seen_at: string;
+  usb_vendor_id: string;
+  usb_product_id: string;
+  // Whether this chip is a known-safe EEPROM rewrite target - see the
+  // backend's services/rebrand.py. False for anything not explicitly
+  // verified (e.g. Magewell capture cards - different silicon, no known
+  // rewrite path).
+  rebrandable: boolean;
+  rebrand_block_reason: string | null;
 }
 
 /** The same USB identity reported live by more than one device at once -

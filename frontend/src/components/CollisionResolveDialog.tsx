@@ -10,6 +10,33 @@ import { useToast } from "../context/ToastContext";
 const selectClass =
   "h-8 rounded-md border border-input bg-transparent px-2 text-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none";
 
+/** Next free hbrs-blaster-NNN, fleet-wide - unlike the CLI tool's own
+ *  suggestion (which only sees devices/backups on the host it runs on
+ *  and would happily repeat a number another shuttle already owns), this
+ *  reads every registered board's serial, which is the one place the
+ *  whole fleet's naming actually lives. */
+function suggestNextRebrandName(boards: Board[]): string {
+  let max = 0;
+  for (const b of boards) {
+    const m = /^hbrs-blaster-(\d+)$/.exec(b.programmer_serial);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return `hbrs-blaster-${String(max + 1).padStart(3, "0")}`;
+}
+
+/** The exact command sequence a matching real run needed on pc-3vrl07 and
+ *  shuttle13: backup, dry-run-then-commit rename, and a shuttle CT300
+ *  reboot - the EEPROM rewrite changes the cable's USB device number,
+ *  which leaves Docker's device passthrough pointed at a now-stale node
+ *  until the container host is restarted. */
+function rebrandCommand(sysfsPath: string, name: string): string {
+  return [
+    `usb-rebrand backup ${sysfsPath}`,
+    `usb-rebrand rename ${sysfsPath} ${name} --commit`,
+    `pct reboot 300`,
+  ].join("\n");
+}
+
 /** Resolves a serial collision by elimination: ask for one physical unit
  *  to be unplugged, diff the live device list to see which row vanished,
  *  and let that identify itself as the shuttle it was on. Repeats until
@@ -43,6 +70,13 @@ export function CollisionResolveDialog({
   const [label, setLabel] = useState("");
   const [family, setFamily] = useState(families[0]?.value ?? "");
   const [saving, setSaving] = useState(false);
+  // Which occurrence's rebrand panel is open, and the name typed into it.
+  // A completely separate resolution path from the pin ceremony above -
+  // rewriting the EEPROM makes the collision disappear on its own once
+  // the shuttle reports again, no pin needed.
+  const [rebrandingFor, setRebrandingFor] = useState<number | null>(null);
+  const [rebrandName, setRebrandName] = useState("");
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setResolved({});
@@ -53,7 +87,25 @@ export function CollisionResolveDialog({
     setBoardId("");
     setLabel("");
     setFamily(families[0]?.value ?? "");
+    setRebrandingFor(null);
+    setRebrandName("");
+    setCopied(false);
   }, [collision, families]);
+
+  function openRebrand(o: DeviceOccurrence) {
+    setRebrandingFor(o.device_id);
+    setRebrandName(suggestNextRebrandName(boards));
+    setCopied(false);
+  }
+
+  async function copyRebrandCommand(sysfsPath: string) {
+    try {
+      await navigator.clipboard.writeText(rebrandCommand(sysfsPath, rebrandName.trim()));
+      setCopied(true);
+    } catch {
+      showError("Panoya kopyalanamadı - komutu elle seçip kopyalayın");
+    }
+  }
 
   if (!collision) return null;
 
@@ -140,11 +192,63 @@ export function CollisionResolveDialog({
           <>
             <ul className="mt-4 space-y-1.5 text-sm">
               {unresolved.map((o) => (
-                <li key={o.device_id} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
-                  <span>
-                    <span className="font-medium">{o.shuttle_name}</span>{" "}
-                    <span className="font-mono text-xs text-muted-foreground">port {o.sysfs_path}</span>
-                  </span>
+                <li key={o.device_id} className="rounded-md border px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      <span className="font-medium">{o.shuttle_name}</span>{" "}
+                      <span className="font-mono text-xs text-muted-foreground">port {o.sysfs_path}</span>
+                    </span>
+                    {o.rebrandable ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => (rebrandingFor === o.device_id ? setRebrandingFor(null) : openRebrand(o))}
+                      >
+                        {rebrandingFor === o.device_id ? "Kapat" : "Yeniden markala"}
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-muted-foreground" title={o.rebrand_block_reason ?? undefined}>
+                        Yeniden markalanamaz
+                      </span>
+                    )}
+                  </div>
+
+                  {rebrandingFor === o.device_id && (
+                    <div className="mt-3 space-y-2 border-t pt-3">
+                      <p className="text-xs text-muted-foreground">
+                        Bu, kablonun kendi EEPROM'una kalıcı bir seri numarası yazar - çakışma bir
+                        daha oluşmaz. Komutu {o.shuttle_address ?? o.shuttle_name} üzerinde SSH ile
+                        çalıştırın.
+                      </p>
+                      <div className="space-y-1">
+                        <Label htmlFor={`rebrand-name-${o.device_id}`}>Yeni seri</Label>
+                        <Input
+                          id={`rebrand-name-${o.device_id}`}
+                          value={rebrandName}
+                          onChange={(e) => {
+                            setRebrandName(e.target.value);
+                            setCopied(false);
+                          }}
+                          placeholder="hbrs-blaster-004"
+                        />
+                      </div>
+                      <pre className="overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">
+                        {rebrandCommand(o.sysfs_path, rebrandName.trim() || "…")}
+                      </pre>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          disabled={!rebrandName.trim()}
+                          onClick={() => copyRebrandCommand(o.sysfs_path)}
+                        >
+                          {copied ? "Kopyalandı" : "Komutu kopyala"}
+                        </Button>
+                        <span className="text-xs text-muted-foreground">
+                          Çalıştırdıktan sonra board'un Programmer Serial alanını da güncelleyin.
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

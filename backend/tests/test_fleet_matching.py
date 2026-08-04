@@ -378,6 +378,36 @@ def test_a_serial_reported_live_on_two_shuttles_is_claimed_by_neither(client):
     collisions = client.get("/api/admin/fleet/collisions").json()
     assert [c["usb_serial"] for c in collisions] == ["003017A6FDC3"]
 
+    # This particular cable is the Digilent on-board programmer, soldered
+    # to the Arty and matched by serial in Digilent's own tooling - the
+    # collisions view must never offer to rewrite it (see services/rebrand.py).
+    for occurrence in collisions[0]["occurrences"]:
+        assert occurrence["usb_vendor_id"] == "0403"
+        assert occurrence["usb_product_id"] == "6010"
+        assert occurrence["rebrandable"] is False
+        assert "soldered" in occurrence["rebrand_block_reason"]
+
+
+def test_a_blaster_collision_is_flagged_as_rebrandable(client):
+    """Unlike the Digilent cable above, a colliding USB-Blaster clone is
+    exactly the case usb_rebrand.py exists to fix - the collisions view
+    has to say so, since that is what lets the admin UI offer the action
+    at all (see services/rebrand.py)."""
+    _admin(client)
+    _, a_token = _enrol(client, address="10.30.70.23")
+    _, b_token = _enrol(client, address="10.30.70.24")
+    _post(client, a_token, _report([BLASTER]))
+    _post(client, b_token, _report([BLASTER]))
+
+    collisions = client.get("/api/admin/fleet/collisions").json()
+    assert [c["usb_serial"] for c in collisions] == ["91d28408"]
+    for occurrence in collisions[0]["occurrences"]:
+        assert occurrence["usb_vendor_id"] == "09fb"
+        assert occurrence["usb_product_id"] == "6001"
+        assert occurrence["rebrandable"] is True
+        assert occurrence["rebrand_block_reason"] is None
+        assert occurrence["shuttle_address"] in {"10.30.70.23", "10.30.70.24"}
+
 
 def test_a_programmer_requirement_distinguishes_toolchains(client):
     """A Xilinx lab needs an FTDI programmer, not just any cable."""

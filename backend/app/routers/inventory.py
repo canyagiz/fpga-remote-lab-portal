@@ -77,6 +77,7 @@ from app.services import (
     fleet_updates,
     inventory,
     matching,
+    rebrand,
 )
 from app.services import requirements as requirements_module
 
@@ -407,26 +408,31 @@ def list_collisions(db: Session = Depends(get_db)):
     resolving the affected Board anywhere until a human breaks the tie
     with the pin endpoint below.
     """
-    shuttles = {s.id: s.name for s in db.scalars(select(Shuttle))}
-    return [
-        SerialCollisionOut(
-            kind=c.kind,
-            usb_serial=c.usb_serial,
-            occurrences=[
+    shuttles = {s.id: s for s in db.scalars(select(Shuttle))}
+    occurrences_of = []
+    for c in matching.find_collisions(db):
+        occurrences = []
+        for d in c.devices:
+            shuttle = shuttles.get(d.shuttle_id)
+            rebrandable, block_reason = rebrand.classify(d.usb_vendor_id, d.usb_product_id)
+            occurrences.append(
                 DeviceOccurrenceOut(
                     device_id=d.id,
                     shuttle_id=d.shuttle_id,
-                    shuttle_name=shuttles.get(d.shuttle_id, "?"),
+                    shuttle_name=shuttle.name if shuttle else "?",
+                    shuttle_address=shuttle.address if shuttle else None,
                     sysfs_path=d.sysfs_path,
                     product=d.product,
                     manufacturer=d.manufacturer,
                     first_seen_at=d.first_seen_at,
+                    usb_vendor_id=d.usb_vendor_id,
+                    usb_product_id=d.usb_product_id,
+                    rebrandable=rebrandable,
+                    rebrand_block_reason=block_reason,
                 )
-                for d in c.devices
-            ],
-        )
-        for c in matching.find_collisions(db)
-    ]
+            )
+        occurrences_of.append(SerialCollisionOut(kind=c.kind, usb_serial=c.usb_serial, occurrences=occurrences))
+    return occurrences_of
 
 
 # ---- Boards ----------------------------------------------------------
