@@ -203,6 +203,132 @@ def test_access_passes_the_reservation_mode_to_the_hardware_session(client):
     assert mock_start.call_args.kwargs["mode"] == "lab"
 
 
+def test_access_video_view_passes_lab_video_mode(client):
+    """The Arty video experiment (`?view=video`) is not a new access_type -
+    the reservation is still booked/queued/quota'd as plain "lab" - it only
+    swaps which client_data mode reaches the hardware container, so CT300's
+    overlay renders the video page instead of the normal lab page for this
+    session (see arty_lab_overlay's _session_mode())."""
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    client.post("/api/reservations/access-now", json={"lab_id": lab_id, "access_type": "lab"})
+    with patch(
+        "app.routers.labs.start_weblab_session",
+        return_value="http://10.30.70.23:5003/foo/callback/fake-session-id",
+    ) as mock_start:
+        response = client.get(f"/api/labs/{lab_id}/access?view=video")
+    assert response.status_code == 200
+    assert mock_start.call_args.kwargs["mode"] == "lab_video"
+
+    mine = client.get("/api/reservations/mine").json()
+    reservation = next(r for r in mine if r["lab_id"] == lab_id)
+    assert reservation["access_type"] == "lab"
+
+
+def test_access_without_video_view_is_unaffected(client):
+    """Regression guard: an ordinary Access Lab/Demo call (no `view` at
+    all) must keep getting exactly the mode it always did - the new
+    parameter is additive, not a change in the default path."""
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    client.post("/api/reservations/access-now", json={"lab_id": lab_id, "access_type": "lab"})
+    with patch(
+        "app.routers.labs.start_weblab_session",
+        return_value="http://10.30.70.23:5003/foo/callback/fake-session-id",
+    ) as mock_start:
+        response = client.get(f"/api/labs/{lab_id}/access")
+    assert response.status_code == 200
+    assert mock_start.call_args.kwargs["mode"] == "lab"
+
+
+def test_video_view_on_an_already_open_lab_session_keeps_serving_it(client):
+    """Known, accepted limitation (not silently different behaviour): the
+    hardware session is started once per reservation and reused after
+    that (see test_access_reuses_cached_session_on_repeated_calls) - so a
+    user who already has a plain Lab session open and then clicks Access
+    Video Experiment for the same board is handed back that same,
+    already-open lab session rather than a fresh video one. Pinned here
+    so a future change to the caching logic makes a conscious decision
+    about this case instead of drifting into it."""
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+    client.post("/api/reservations/access-now", json={"lab_id": lab_id, "access_type": "lab"})
+
+    with patch(
+        "app.routers.labs.start_weblab_session",
+        return_value="http://10.30.70.23:5003/foo/callback/fake-session-id",
+    ) as mock_start:
+        first = client.get(f"/api/labs/{lab_id}/access")
+        second = client.get(f"/api/labs/{lab_id}/access?view=video")
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["backend_url"] == second.json()["backend_url"]
+    mock_start.assert_called_once()
+    assert mock_start.call_args.kwargs["mode"] == "lab"
+
+
+def test_scheduled_video_reservation_opens_in_video_mode_without_the_view_param(client):
+    """A reservation made from the Access Video Experiment button's
+    "Reserve for later" form persists the choice on the reservation itself
+    (Reservation.requested_view - see routers/reservations.py), because
+    whoever later promotes and opens it (the "My reservations" list's
+    plain Access button, a page reload...) has no reason to know or
+    re-pass `view=video` - the reservation has to remember it on its own."""
+    from datetime import timedelta
+
+    from app.database import SessionLocal
+    from app.models import Reservation
+
+    lab_id = _create_lab(client)
+    register(client, "user1", "user1@example.com")
+    login(client, "user1")
+
+    slot = datetime.utcnow() + timedelta(hours=2)
+    booked = client.post(
+        "/api/reservations",
+        json={
+            "lab_id": lab_id,
+            "reservation_date": slot.date().isoformat(),
+            "reservation_time": slot.time().replace(microsecond=0).isoformat(),
+            "access_type": "lab",
+            "view": "video",
+        },
+    )
+    assert booked.status_code == 201, booked.text
+
+    # Move the slot onto now, exactly like a real one arriving - see
+    # test_reservations.py for the same pattern.
+    db = SessionLocal()
+    try:
+        row = db.get(Reservation, booked.json()["id"])
+        now = datetime.utcnow()
+        row.reservation_date = now.date()
+        row.reservation_time = now.time()
+        db.commit()
+    finally:
+        db.close()
+
+    # Promoted the same way "My reservations" does it: access-now with no
+    # `view` at all, then GET /access with no `view` either - both callers
+    # only know this is a "lab" reservation, never that it was meant for
+    # video.
+    promoted = client.post("/api/reservations/access-now", json={"lab_id": lab_id})
+    assert promoted.status_code == 201, promoted.text
+
+    with patch(
+        "app.routers.labs.start_weblab_session",
+        return_value="http://10.30.70.23:5003/foo/callback/fake-session-id",
+    ) as mock_start:
+        response = client.get(f"/api/labs/{lab_id}/access")
+    assert response.status_code == 200
+    assert mock_start.call_args.kwargs["mode"] == "lab_video"
+
+
 def test_access_reuses_cached_session_on_repeated_calls(client):
     """Regression test: every call to /access used to start a brand-new
     WebLab session on the same physical board, so opening several tabs (or

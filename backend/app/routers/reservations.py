@@ -272,6 +272,7 @@ def make_reservation(
         status=ReservationStatus.pending,
         access_type=payload.access_type,
         queue_position=0,
+        requested_view=payload.view,
     )
     db.add(reservation)
     db.commit()
@@ -403,6 +404,7 @@ def access_now(payload: JoinQueueRequest, db: Session = Depends(get_db), user: U
         access_type=payload.access_type,
         queue_position=0,
         usage_start_time=now,
+        requested_view=payload.view,
     )
     db.add(reservation)
     db.commit()

@@ -213,7 +213,11 @@ def update_lab_durations(
 
 @router.get("/{lab_id}/access", response_model=LabAccessOut)
 def access_lab(
-    lab_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+    lab_id: int,
+    request: Request,
+    view: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     lab = db.get(Lab, lab_id)
     if lab is None or lab.backend_url is None:
@@ -282,6 +286,23 @@ def access_lab(
         remaining = quota_service.remaining_seconds(reservation, quota)
         back_url = f"{str(request.base_url).rstrip('/')}/boards"
 
+        # "video" is not a new access_type - it still books/queues/quotas
+        # exactly like "lab" (see reservation.access_type below, unchanged).
+        # It only picks which overlay page CT300 renders for this session,
+        # via a distinct client_data mode value (see arty_lab_overlay's
+        # _session_mode()). The query param is for an immediate access-now
+        # click; reservation.requested_view is the same choice persisted at
+        # booking time (see routers/reservations.py) so a reservation made
+        # from Access Video Experiment still opens the video page later
+        # however it ends up being opened (promoted from the queue, resumed
+        # from "My reservations", a page reload...) without the caller
+        # having to remember and re-pass `view` itself. Only takes effect
+        # on the session's first open; see the reservation.weblab_session_url
+        # reuse note above - a session already open in one mode is not
+        # restarted into the other by a later call with a different view.
+        effective_view = view or reservation.requested_view
+        session_mode = "lab_video" if effective_view == "video" else reservation.access_type.value
+
         try:
             session_url = start_weblab_session(
                 lab,
@@ -291,9 +312,10 @@ def access_lab(
                 # Health already checked above, so this is the address of
                 # the shuttle currently holding the board.
                 backend_url=resolved.backend_url if resolved else None,
-                # Demo vs Lab, carried into the hardware session so the
-                # overlay serves the matching panel (see services/weblab.py).
-                mode=reservation.access_type.value,
+                # Demo vs Lab (vs the Arty-only video view), carried into
+                # the hardware session so the overlay serves the matching
+                # panel (see services/weblab.py).
+                mode=session_mode,
             )
         except (httpx.HTTPError, WeblabSessionError) as err:
             # This reservation never opened a session (weblab_session_url

@@ -1,5 +1,4 @@
 import { FormEvent, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -108,6 +107,11 @@ export default function DashboardPage() {
   // mode is chosen the card shows only the two mode buttons; picking one
   // reveals the Access / Reserve-for-later controls for that mode.
   const [modeByLab, setModeByLab] = useState<Record<number, AccessType>>({});
+  // Separate from modeByLab on purpose: the video experiment is not a
+  // third AccessType, it books/queues under the same "lab" access_type as
+  // Access Lab (see routers/labs.py's `view` query param) - this only
+  // tracks whether the video panel is open on a given card.
+  const [videoModeByLab, setVideoModeByLab] = useState<Record<number, boolean>>({});
   const { date: defaultDate, time: defaultTime } = defaultReservationDateTime();
   const [reservationDate, setReservationDate] = useState(defaultDate);
   const [reservationTime, setReservationTime] = useState(defaultTime);
@@ -186,6 +190,16 @@ export default function DashboardPage() {
 
   function selectMode(labId: number, mode: AccessType) {
     setModeByLab((prev) => ({ ...prev, [labId]: mode }));
+    setVideoModeByLab((prev) => ({ ...prev, [labId]: false }));
+  }
+
+  function selectVideoMode(labId: number) {
+    setVideoModeByLab((prev) => ({ ...prev, [labId]: !prev[labId] }));
+    setModeByLab((prev) => {
+      const next = { ...prev };
+      delete next[labId];
+      return next;
+    });
   }
 
   async function handleAccess(lab: Lab, mode: AccessType) {
@@ -210,12 +224,30 @@ export default function DashboardPage() {
     }
   }
 
-  async function handleSchedule(e: FormEvent, labId: number, mode: AccessType) {
+  async function handleVideoAccess(lab: Lab) {
+    setBusyLabId(lab.id);
+    try {
+      // Same booking as Access Lab (access_type stays "lab" - same queue,
+      // same quota) - only the `view` passed to accessLab differs, which
+      // is what makes CT300 serve the video overlay instead of the normal
+      // lab page for this session (see routers/labs.py).
+      await api.accessNow(lab.id, "lab", "video");
+      const access = await api.accessLab(lab.id, "video");
+      openLabWindow(lab.id, access.backend_url);
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to access board");
+      await refreshLabs();
+    } finally {
+      setBusyLabId(null);
+    }
+  }
+
+  async function handleSchedule(e: FormEvent, labId: number, mode: AccessType, view?: string) {
     e.preventDefault();
     setBusyLabId(labId);
     try {
       const utc = localToUtcParts(reservationDate, reservationTime);
-      await api.makeReservation(labId, utc.date, utc.time, mode);
+      await api.makeReservation(labId, utc.date, utc.time, mode, view);
       setSchedulingLabId(null);
       await refresh();
     } catch (err) {
@@ -429,14 +461,18 @@ export default function DashboardPage() {
                       Access Lab
                     </Button>
                   </div>
-                  {/* Design preview only, not a real access mode yet - see
-                      ArtyVideoExperimentPage.tsx. Gated by name rather than
-                      a real "supports video" flag until the hardware/
-                      access-type decision that page is standing in for
-                      actually gets made. */}
+                  {/* Gated by name rather than a real "supports video" flag -
+                      this is Arty-specific hardware (its own HDMI out via a
+                      dedicated capture card), not something every board has. */}
                   {lab.name === "Arty Z7 Lab" && (
-                    <Button variant="outline" className="w-full" asChild>
-                      <Link to={`/labs/${lab.id}/video-preview`}>Access Video Experiment</Link>
+                    <Button
+                      variant={videoModeByLab[lab.id] ? "default" : "outline"}
+                      className={"w-full " + (videoModeByLab[lab.id] ? "bg-blue-600 hover:bg-blue-700" : "")}
+                      onClick={() => selectVideoMode(lab.id)}
+                      disabled={isGuest}
+                      title={isGuest ? "Register for a free account to use the video experiment" : undefined}
+                    >
+                      Access Video Experiment
                     </Button>
                   )}
                   {isGuest && (
@@ -502,6 +538,68 @@ export default function DashboardPage() {
                               </div>
                               <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
                                 Confirm {selectedMode} reservation
+                              </Button>
+                            </form>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {videoModeByLab[lab.id] && (
+                    <div className="space-y-2 rounded-md border border-border p-3">
+                      <p className="text-xs text-muted-foreground">
+                        Watch the board&apos;s own HDMI output live, and drive 2 extra
+                        switches and 2 extra buttons wired specifically for this
+                        experiment (see the board&apos;s guide for pin details).
+                      </p>
+                      <Button
+                        className="w-full bg-blue-600 hover:bg-blue-700"
+                        disabled={busyLabId === lab.id}
+                        onClick={() => handleVideoAccess(lab)}
+                      >
+                        Access
+                      </Button>
+                      {!isGuest && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="w-full"
+                            onClick={() =>
+                              setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
+                            }
+                          >
+                            Reserve for later
+                          </Button>
+
+                          {schedulingLabId === lab.id && (
+                            <form
+                              className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
+                              onSubmit={(e) => handleSchedule(e, lab.id, "lab", "video")}
+                            >
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`date-${lab.id}-video`}>Date</Label>
+                                <Input
+                                  id={`date-${lab.id}-video`}
+                                  type="date"
+                                  value={reservationDate}
+                                  onChange={(e) => setReservationDate(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`time-${lab.id}-video`}>Time</Label>
+                                <Input
+                                  id={`time-${lab.id}-video`}
+                                  type="time"
+                                  value={reservationTime}
+                                  onChange={(e) => setReservationTime(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
+                                Confirm video experiment reservation
                               </Button>
                             </form>
                           )}
