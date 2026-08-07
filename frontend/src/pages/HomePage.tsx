@@ -7,7 +7,7 @@ import PartnersMarquee from "../components/PartnersMarquee";
 import { useAuth } from "../context/AuthContext";
 import * as api from "../api/client";
 import { Announcement } from "../api/types";
-import { Megaphone } from "lucide-react";
+import { Megaphone, BookOpen } from "lucide-react";
 
 export default function HomePage() {
   const { user } = useAuth();
@@ -122,6 +122,23 @@ export default function HomePage() {
             </p>
           </CardContent>
         </Card>
+      </section>
+
+      {/* Static reference doc (setup + interface guide for all 4 repos),
+          served as-is from frontend/public/ - not app content, so it isn't
+          gated behind login like Announcements above. */}
+      <section className="border-t border-border py-12 text-center">
+        <BookOpen className="mx-auto h-6 w-6 text-muted-foreground/50" />
+        <h2 className="mt-3 text-lg font-semibold">For Developers</h2>
+        <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
+          Setup instructions and an interface walkthrough for all four repositories behind this
+          lab - the portal, the hardware containers, the fleet agent and the board companions.
+        </p>
+        <Button asChild variant="outline" className="mt-5">
+          <a href="/developer-manual.html" target="_blank" rel="noopener noreferrer">
+            Go to Developer Manual
+          </a>
+        </Button>
       </section>
     </div>
   );
