@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from app.models import Lab, Reservation, ReservationStatus, User
 from app.services import bitstreams as bitstream_service
 from app.services import experiments as experiment_service
 from app.services import objectives as objectives_service
+from app.services.weblab import close_weblab_session
 
 router = APIRouter(tags=["hardware-proxy"])
 logger = logging.getLogger("fpga_remote_lab")
@@ -155,8 +156,24 @@ async def proxy_upload_and_archive_bitstream(lab_id: int, request: Request, db: 
     )
 
 
+def _close_arty_session_after_logout(lab: Lab, session_url: str, reservation_id: int, lab_id: int) -> None:
+    """Runs after the response to the browser's own /logout click has
+    already gone out (see the BackgroundTasks call below) - failures here
+    can only be logged, not surfaced to whoever clicked Leave Session."""
+    try:
+        close_weblab_session(lab, session_url, backend_url=lab.backend_url)
+    except httpx.HTTPError:
+        logger.warning(
+            "Could not close hardware session for reservation %d (lab %d) after in-lab logout",
+            reservation_id,
+            lab_id,
+        )
+
+
 @router.api_route("/hw/{lab_id}/logout", methods=["POST"])
-async def proxy_logout_and_close_reservation(lab_id: int, request: Request, db: Session = Depends(get_db)):
+async def proxy_logout_and_close_reservation(
+    lab_id: int, request: Request, background_tasks: BackgroundTasks, db: Session = Depends(get_db)
+):
     """
     The *only* hardware-container traffic still routed to this app - see
     [[project_ct210_migration_plan]] for why the rest moved to nginx
@@ -212,6 +229,33 @@ async def proxy_logout_and_close_reservation(lab_id: int, request: Request, db: 
                 reservation.usage_end_time = datetime.utcnow()
                 db.commit()
                 logger.info("Closed reservation %d immediately after in-lab logout", reservation.id)
+                # This only ever updated our own database - labdiscoverylib's
+                # own DELETE /sessions/{id} (close_weblab_session) is what
+                # actually triggers the container's on_dispose hook, and
+                # nothing here was calling it (same gap as
+                # services/queue.py::sweep_logged_out_sessions, whose own
+                # fix explains the scoping below in more detail). Since
+                # this route is the fast path nearly every in-lab logout
+                # actually takes, that sweep's fallback rarely even sees
+                # the reservation still active by the time it runs -
+                # this is the fix that needs to actually fire.
+                #
+                # Scheduled as a background task, not awaited here: Arty's
+                # on_dispose reprograms the board over JTAG (~6s), and this
+                # route's whole point is answering fast, in the same
+                # request the "Log out" click made - the page's own
+                # logout() only closes the tab once THIS response comes
+                # back, so awaiting that ~6s inline turned a click that
+                # used to close the tab immediately into one that visibly
+                # hangs for it.
+                if lab.name == "Arty Z7 Lab" and reservation.weblab_session_url is not None:
+                    background_tasks.add_task(
+                        _close_arty_session_after_logout,
+                        lab,
+                        reservation.weblab_session_url,
+                        reservation.id,
+                        lab_id,
+                    )
 
     response_headers = {
         k: v for k, v in upstream_response.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS

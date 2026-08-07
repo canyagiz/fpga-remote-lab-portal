@@ -195,6 +195,35 @@ def sweep_logged_out_sessions(db: Session) -> int:
             reservation.status = ReservationStatus.completed
             reservation.usage_end_time = now
             closed_count += 1
+            # This loop has only ever updated our own database here - it
+            # never actually told CT300 the session is over, so
+            # labdiscoverylib's on_dispose hook (the container-side
+            # cleanup) has never run for an in-lab logout, only for a
+            # timeout/Finish/Cancel (which go through the other
+            # close_weblab_session call above). That's been harmless for
+            # three of the four boards, whose on_dispose only repeats
+            # resets their own on_start already redoes at the next
+            # session anyway - but Arty's on_dispose now also
+            # reprograms the board back to a known-good bitstream, which
+            # has no such redundancy and genuinely needs to fire. Scoped
+            # to just this one lab rather than fixing it everywhere:
+            # the other three boards' cleanup has never run this way
+            # before, and exercising that for the first time on
+            # hardware currently in active use isn't worth it for a gap
+            # nothing there actually depends on.
+            if reservation.lab.name == "Arty Z7 Lab":
+                try:
+                    close_weblab_session(
+                        reservation.lab,
+                        reservation.weblab_session_url,
+                        backend_url=addresses[reservation.id],
+                    )
+                except httpx.HTTPError:
+                    logger.warning(
+                        "Could not close hardware session for reservation %d (lab %d) after in-lab logout",
+                        reservation.id,
+                        reservation.lab_id,
+                    )
 
     if closed_count:
         db.commit()

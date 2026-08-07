@@ -75,13 +75,6 @@ function formatAvailability(nextAvailableAt: string | null, nowMs: number): stri
   return `Available at ${clock} (in ${relative})`;
 }
 
-// One line of copy under the mode selector, so the difference between the
-// two is spelled out rather than left to the button labels alone.
-const MODE_BLURB: Record<AccessType, string> = {
-  demo: "Run the built-in image-processing experiments with the on-board bitstreams.",
-  lab: "Upload your own .sof/.bit and program it onto the board yourself.",
-};
-
 export default function DashboardPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
@@ -484,7 +477,6 @@ export default function DashboardPage() {
 
                   {selectedMode && (
                     <div className="space-y-2 rounded-md border border-border p-3">
-                      <p className="text-xs text-muted-foreground">{MODE_BLURB[selectedMode]}</p>
                       <Button
                         className="w-full bg-blue-600 hover:bg-blue-700"
                         disabled={busyLabId === lab.id}
@@ -548,11 +540,6 @@ export default function DashboardPage() {
 
                   {videoModeByLab[lab.id] && (
                     <div className="space-y-2 rounded-md border border-border p-3">
-                      <p className="text-xs text-muted-foreground">
-                        Watch the board&apos;s own HDMI output live, and drive 2 extra
-                        switches and 2 extra buttons wired specifically for this
-                        experiment (see the board&apos;s guide for pin details).
-                      </p>
                       <Button
                         className="w-full bg-blue-600 hover:bg-blue-700"
                         disabled={busyLabId === lab.id}
