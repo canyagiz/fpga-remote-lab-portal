@@ -19,7 +19,7 @@ interface RegisterFormProps {
 }
 
 export default function RegisterForm({ onSwitchToLogin, onSuccess }: RegisterFormProps) {
-  const { verify2FA, resend2FA } = useAuth();
+  const { verify2FA, resend2FA, refreshUser } = useAuth();
   const { showError, showSuccess } = useToast();
   const resendCooldown = useResendCooldown();
   const [username, setUsername] = useState("");
@@ -36,10 +36,12 @@ export default function RegisterForm({ onSwitchToLogin, onSuccess }: RegisterFor
 
   const [submitting, setSubmitting] = useState(false);
 
-  // Registration always ends with require_2fa (every new account starts
-  // with two_factor_enabled=True - see backend/app/models.py), so the
-  // email code step below happens right after signup, not deferred to
-  // whatever this person's first sign-in happens to be.
+  // Registration ends with require_2fa whenever email verification is on
+  // site-wide (see backend/app/services/email_settings.py's admin-panel
+  // switch) - the email code step below happens right after signup, not
+  // deferred to whatever this person's first sign-in happens to be. When
+  // the switch is off, register() already signs the account straight in
+  // (see handleSubmit below), so this step is skipped entirely.
   const [awaitingCode, setAwaitingCode] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState("");
   const [code, setCode] = useState("");
@@ -88,8 +90,17 @@ export default function RegisterForm({ onSwitchToLogin, onSuccess }: RegisterFor
         csrf_token: csrfToken,
         website,
       });
-      setVerificationMessage(result.message ?? "We sent a verification code to your email.");
-      setAwaitingCode(true);
+      if (result.require_2fa) {
+        setVerificationMessage(result.message ?? "We sent a verification code to your email.");
+        setAwaitingCode(true);
+      } else {
+        // Email verification is switched off site-wide - register()
+        // already signed the account in server-side, so there is nothing
+        // to wait for. Just pick up that signed-in user and finish, the
+        // same as a normal login's require_2fa === false branch.
+        await refreshUser();
+        onSuccess();
+      }
     } catch (err) {
       showError(err instanceof ApiError ? err.message : "Registration failed");
       await loadCaptchaAndCsrf();

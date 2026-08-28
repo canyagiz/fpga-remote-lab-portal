@@ -12,6 +12,11 @@ interface AuthContextValue {
   verify2FA: (code: string) => Promise<void>;
   resend2FA: () => Promise<void>;
   logout: () => Promise<void>;
+  /** Re-fetches the signed-in user from the server - for a flow that just
+   * got the browser signed in (a Set-Cookie session) without going through
+   * one of the functions above, e.g. registration completing straight away
+   * because email verification is switched off site-wide. */
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -85,8 +90,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }
 
+  async function refreshUser() {
+    sessionEndedRef.current = false;
+    setUser(await api.getMe());
+  }
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, loginAsGuest, verify2FA, resend2FA, logout }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, loginAsGuest, verify2FA, resend2FA, logout, refreshUser }}
+    >
       {children}
     </AuthContext.Provider>
   );

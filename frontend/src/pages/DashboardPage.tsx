@@ -105,6 +105,11 @@ export default function DashboardPage() {
   // Access Lab (see routers/labs.py's `view` query param) - this only
   // tracks whether the video panel is open on a given card.
   const [videoModeByLab, setVideoModeByLab] = useState<Record<number, boolean>>({});
+  // Same idea as videoModeByLab: the image-processing demo is not a third
+  // AccessType either, it books/queues under the existing "demo"
+  // access_type (see routers/labs.py's `view` query param) - this only
+  // tracks whether that panel is open on a given card.
+  const [imgProcModeByLab, setImgProcModeByLab] = useState<Record<number, boolean>>({});
   const { date: defaultDate, time: defaultTime } = defaultReservationDateTime();
   const [reservationDate, setReservationDate] = useState(defaultDate);
   const [reservationTime, setReservationTime] = useState(defaultTime);
@@ -184,10 +189,22 @@ export default function DashboardPage() {
   function selectMode(labId: number, mode: AccessType) {
     setModeByLab((prev) => ({ ...prev, [labId]: mode }));
     setVideoModeByLab((prev) => ({ ...prev, [labId]: false }));
+    setImgProcModeByLab((prev) => ({ ...prev, [labId]: false }));
   }
 
   function selectVideoMode(labId: number) {
     setVideoModeByLab((prev) => ({ ...prev, [labId]: !prev[labId] }));
+    setImgProcModeByLab((prev) => ({ ...prev, [labId]: false }));
+    setModeByLab((prev) => {
+      const next = { ...prev };
+      delete next[labId];
+      return next;
+    });
+  }
+
+  function selectImgProcMode(labId: number) {
+    setImgProcModeByLab((prev) => ({ ...prev, [labId]: !prev[labId] }));
+    setVideoModeByLab((prev) => ({ ...prev, [labId]: false }));
     setModeByLab((prev) => {
       const next = { ...prev };
       delete next[labId];
@@ -226,6 +243,24 @@ export default function DashboardPage() {
       // lab page for this session (see routers/labs.py).
       await api.accessNow(lab.id, "lab", "video");
       const access = await api.accessLab(lab.id, "video");
+      openLabWindow(lab.id, access.backend_url);
+    } catch (err) {
+      showError(err instanceof api.ApiError ? err.message : "Failed to access board");
+      await refreshLabs();
+    } finally {
+      setBusyLabId(null);
+    }
+  }
+
+  async function handleImgProcAccess(lab: Lab) {
+    setBusyLabId(lab.id);
+    try {
+      // Same booking as Access Demo (access_type stays "demo" - same queue,
+      // same quota, guests included) - only the `view` passed to accessLab
+      // differs, which is what makes CT300 serve the image-processing
+      // overlay instead of the normal demo page for this session.
+      await api.accessNow(lab.id, "demo", "imgproc");
+      const access = await api.accessLab(lab.id, "imgproc");
       openLabWindow(lab.id, access.backend_url);
     } catch (err) {
       showError(err instanceof api.ApiError ? err.message : "Failed to access board");
@@ -468,6 +503,19 @@ export default function DashboardPage() {
                       Access Video Experiment
                     </Button>
                   )}
+                  {/* Gated by name for the same reason as the video button
+                      above - Arty-specific bitstreams (invert/filter/edge),
+                      not something every board has pre-built. Not disabled
+                      for guests: it books under "demo", same as Access Demo. */}
+                  {lab.name === "Arty Z7 Lab" && (
+                    <Button
+                      variant={imgProcModeByLab[lab.id] ? "default" : "outline"}
+                      className={"w-full " + (imgProcModeByLab[lab.id] ? "bg-blue-600 hover:bg-blue-700" : "")}
+                      onClick={() => selectImgProcMode(lab.id)}
+                    >
+                      Access Image Processing Demo
+                    </Button>
+                  )}
                   {isGuest && (
                     <p className="text-xs text-muted-foreground">
                       Guest sessions are Demo-only and access-now only. Register for a free
@@ -587,6 +635,63 @@ export default function DashboardPage() {
                               </div>
                               <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
                                 Confirm video experiment reservation
+                              </Button>
+                            </form>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {imgProcModeByLab[lab.id] && (
+                    <div className="space-y-2 rounded-md border border-border p-3">
+                      <Button
+                        className="w-full bg-blue-600 hover:bg-blue-700"
+                        disabled={busyLabId === lab.id}
+                        onClick={() => handleImgProcAccess(lab)}
+                      >
+                        Access
+                      </Button>
+                      {!isGuest && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="w-full"
+                            onClick={() =>
+                              setSchedulingLabId(schedulingLabId === lab.id ? null : lab.id)
+                            }
+                          >
+                            Reserve for later
+                          </Button>
+
+                          {schedulingLabId === lab.id && (
+                            <form
+                              className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
+                              onSubmit={(e) => handleSchedule(e, lab.id, "demo", "imgproc")}
+                            >
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`date-${lab.id}-imgproc`}>Date</Label>
+                                <Input
+                                  id={`date-${lab.id}-imgproc`}
+                                  type="date"
+                                  value={reservationDate}
+                                  onChange={(e) => setReservationDate(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`time-${lab.id}-imgproc`}>Time</Label>
+                                <Input
+                                  id={`time-${lab.id}-imgproc`}
+                                  type="time"
+                                  value={reservationTime}
+                                  onChange={(e) => setReservationTime(e.target.value)}
+                                  required
+                                />
+                              </div>
+                              <Button type="submit" size="sm" disabled={busyLabId === lab.id}>
+                                Confirm image processing demo reservation
                               </Button>
                             </form>
                           )}

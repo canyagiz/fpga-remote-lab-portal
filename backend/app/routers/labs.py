@@ -301,7 +301,16 @@ def access_lab(
         # reuse note above - a session already open in one mode is not
         # restarted into the other by a later call with a different view.
         effective_view = view or reservation.requested_view
-        session_mode = "lab_video" if effective_view == "video" else reservation.access_type.value
+        # "imgproc" is the same non-new-access_type trick as "video" above:
+        # it books/queues under "demo" (see the Arty dashboard card), and
+        # only exists so arty_lab_overlay's _session_mode() can tell this
+        # apart from a plain Access Demo session and render its own page.
+        if effective_view == "video":
+            session_mode = "lab_video"
+        elif effective_view == "imgproc":
+            session_mode = "demo_imgproc"
+        else:
+            session_mode = reservation.access_type.value
 
         try:
             session_url = start_weblab_session(

@@ -277,7 +277,17 @@ def progress_for(db: Session, reservation: Reservation) -> dict:
     in-lab widget to render nothing at all and the usage log to show a
     dash instead of a score.
     """
-    objectives = objectives_for(db, reservation.lab_id, reservation.access_type)
+    # Arty's Image Processing Demo books under the same "demo" access_type
+    # as its plain MNIST demo (see routers/labs.py's "imgproc" view), so
+    # objectives_for's (lab_id, access_type) lookup alone can't tell them
+    # apart - without this, the MNIST inference criteria ("run 5
+    # inferences", "draw a digit") would show up on a page that has
+    # neither a drawing canvas nor an inference button. requested_view is
+    # the one thing that does distinguish them.
+    if reservation.requested_view == "imgproc":
+        objectives = []
+    else:
+        objectives = objectives_for(db, reservation.lab_id, reservation.access_type)
     counts = (reservation.objectives_state or {}).get("counts") or {}
     items = []
     for objective in objectives:
